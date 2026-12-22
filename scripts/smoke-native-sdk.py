@@ -54,6 +54,7 @@ def main():
                 status = request(handle, {"action": "status"})
                 assert status["ok"] and status["result"]["pid"] == os.getpid()
                 assert not status["result"]["host_running"]
+                assert not status["result"].get("application_shell_created", False), "Standalone application shell was created in the native SDK"
                 if surface is not None:
                     invalid = {"action":"attach","target":"10.0.0.55","session_id":"untrusted","window_id":1,"x":0,"y":0,"width":1,"height":1}
                     assert not json.loads(consume(surface(handle, None, json.dumps(invalid).encode())))["ok"], "Unbound viewer was allowed"

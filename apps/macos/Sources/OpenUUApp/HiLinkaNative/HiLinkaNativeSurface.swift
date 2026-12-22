@@ -40,11 +40,11 @@ final class HiLinkaNativeSurface: NSView {
               [x, y, width, height].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }),
               width > 0, height > 0, x + width <= 1.000001, y + height <= 1.000001 else { throw failure("无效的画面区域") }
         // DOM 使用左上角坐标；宿主 NSView 可能使用左下角坐标。
-        let nativeX = x * parent.bounds.width
+        let nativeX = parent.bounds.minX + x * parent.bounds.width
         let nativeY = y * parent.bounds.height
         let nativeWidth = width * parent.bounds.width
         let nativeHeight = height * parent.bounds.height
-        let top = parent.isFlipped ? nativeY : parent.bounds.height - nativeY - nativeHeight
+        let top = parent.bounds.minY + (parent.isFlipped ? nativeY : parent.bounds.height - nativeY - nativeHeight)
         frame = NSRect(x: nativeX, y: top, width: nativeWidth, height: nativeHeight).intersection(parent.bounds)
         needsLayout = true
         layoutSubtreeIfNeeded()

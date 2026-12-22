@@ -21,8 +21,11 @@ public static class HiLinkaNativeRuntime
                 // 原生宿主没有托管入口程序集，必须明确指定 XAML 资源所在程序集。
                 System.Windows.Application.ResourceAssembly = typeof(OpenUUApplication).Assembly;
                 // 只加载原生窗口需要的资源；不调用原应用 Run / OnStartup。
-                var app = new OpenUUApplication { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
-                app.InitializeComponent();
+                var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                // 使用普通资源宿主，避免 Dispatcher 启动时触发独立应用的 OnStartup。
+                app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary {
+                    Source = new Uri("pack://application:,,,/OpenUU;component/Views/ThemeResources.xaml", UriKind.Absolute)
+                });
                 ready.SetResult(Dispatcher.CurrentDispatcher);
                 Dispatcher.Run();
                 GC.KeepAlive(app);

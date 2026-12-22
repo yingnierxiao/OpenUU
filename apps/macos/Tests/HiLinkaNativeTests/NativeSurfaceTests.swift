@@ -60,6 +60,28 @@ final class NativeSurfaceTests: XCTestCase {
     }
 
     @MainActor
+    func testOffsetWebViewUsesViewportCoordinates() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:800,height:600),styleMask:[.titled],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        let parent = try XCTUnwrap(window.contentView)
+        // 模拟 Tauri 内容视图与实际网页视口尺寸不同，并验证非零 bounds 原点。
+        let webview = WKWebView(frame:NSRect(x:0,y:30,width:800,height:540))
+        webview.setBoundsOrigin(NSPoint(x:17,y:11))
+        parent.addSubview(webview)
+        let surface = HiLinkaNativeSurface(bridge:RecordingInputSink(),renderer:VideoDisplayRenderer(),windowID:10)
+        defer { surface.retire(); window.close() }
+        try surface.attach(to:webview,rect:["x":0.0,"y":0.1,"width":1.0,"height":0.9])
+        XCTAssertEqual(surface.frame.minX,17,accuracy:0.01)
+        XCTAssertEqual(surface.frame.height,486,accuracy:0.01)
+        XCTAssertEqual(surface.frame.minY,11 + (webview.isFlipped ? 54 : 0),accuracy:0.01)
+        let toolbarPoint = NSPoint(x:webview.bounds.midX,y:webview.isFlipped ? 38 : 524)
+        let toolbarHit = try XCTUnwrap(webview.hitTest(webview.convert(toolbarPoint,to:parent)))
+        XCTAssertFalse(toolbarHit === surface || toolbarHit.isDescendant(of:surface))
+        XCTAssertTrue(surface.superview === webview)
+    }
+
+    @MainActor
     func testRealH264DecodeAndRetirement() async throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("Pixel-buffer inspection requires macOS 14.4") }
         _ = NSApplication.shared

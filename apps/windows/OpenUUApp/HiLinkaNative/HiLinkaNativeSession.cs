@@ -84,7 +84,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
             case "status": break;
             default: throw new InvalidOperationException("不支持的原生远控操作。");
         }
-        return new { pid = Environment.ProcessId, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _state.IsHostRunning,
+        return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _state.IsHostRunning,
             sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, connected = session.IsConnected,
                 status = session.StatusMessage, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
                 apps = session.RemoteApps.Select(app => new { bundle_id = app.BundleId, name = app.Name,
