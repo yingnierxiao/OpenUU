@@ -39,13 +39,15 @@ final class HiLinkaNativeSurface: NSView {
               let width = rect["width"] as? Double, let height = rect["height"] as? Double,
               [x, y, width, height].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }),
               width > 0, height > 0, x + width <= 1.000001, y + height <= 1.000001 else { throw failure("无效的画面区域") }
-        // DOM 使用左上角坐标；宿主 NSView 可能使用左下角坐标。
-        let nativeX = parent.bounds.minX + x * parent.bounds.width
-        let nativeY = y * parent.bounds.height
-        let nativeWidth = width * parent.bounds.width
-        let nativeHeight = height * parent.bounds.height
-        let top = parent.bounds.minY + (parent.isFlipped ? nativeY : parent.bounds.height - nativeY - nativeHeight)
-        frame = NSRect(x: nativeX, y: top, width: nativeWidth, height: nativeHeight).intersection(parent.bounds)
+        // WKWebView 的网页视口会避开标题栏安全区，原生 bounds 则仍包含该区域。
+        // 比例必须映射到同一安全区域，避免画面遮住工具栏并造成输入坐标偏移。
+        let viewport = parent.safeAreaRect
+        let nativeX = viewport.minX + x * viewport.width
+        let nativeY = y * viewport.height
+        let nativeWidth = width * viewport.width
+        let nativeHeight = height * viewport.height
+        let top = viewport.minY + (parent.isFlipped ? nativeY : viewport.height - nativeY - nativeHeight)
+        frame = NSRect(x: nativeX, y: top, width: nativeWidth, height: nativeHeight).intersection(viewport)
         needsLayout = true
         layoutSubtreeIfNeeded()
     }
@@ -55,7 +57,7 @@ final class HiLinkaNativeSurface: NSView {
         func rect(_ value: NSRect) -> [Double] { [value.minX,value.minY,value.width,value.height] }
         return ["surface_frame":rect(frame),"surface_in_window":rect(convert(bounds,to:nil)),
                 "parent_class":superview.map { String(describing:type(of:$0)) } ?? "",
-                "parent_bounds":rect(superview?.bounds ?? .zero),"parent_frame":rect(superview?.frame ?? .zero),
+                "parent_viewport":rect(superview?.safeAreaRect ?? .zero),"parent_bounds":rect(superview?.bounds ?? .zero),"parent_frame":rect(superview?.frame ?? .zero),
                 "parent_flipped":superview?.isFlipped ?? false,
                 "parent_safe_top":superview?.safeAreaInsets.top ?? 0,
                 "window_content_bounds":rect(window?.contentView?.bounds ?? .zero),

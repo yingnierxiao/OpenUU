@@ -82,6 +82,29 @@ final class NativeSurfaceTests: XCTestCase {
     }
 
     @MainActor
+    func testFullSizeWebViewUsesSafeViewport() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1100,height:760),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        let parent = try XCTUnwrap(window.contentView)
+        let webview = WKWebView(frame:parent.bounds)
+        webview.autoresizingMask = [.width,.height]
+        parent.addSubview(webview)
+        window.layoutIfNeeded()
+        let viewport = webview.safeAreaRect
+        XCTAssertGreaterThan(webview.safeAreaInsets.top,0,"Test must include the real titlebar safe area")
+        let surface = HiLinkaNativeSurface(bridge:RecordingInputSink(),renderer:VideoDisplayRenderer(),windowID:11)
+        defer { surface.retire(); window.close() }
+        let toolbarHeight = 52.0
+        try surface.attach(to:webview,rect:["x":0.0,"y":toolbarHeight / viewport.height,"width":1.0,"height":1 - toolbarHeight / viewport.height])
+        XCTAssertEqual(surface.frame.height,viewport.height - toolbarHeight,accuracy:0.01)
+        XCTAssertEqual(surface.frame.minY,viewport.minY + (webview.isFlipped ? toolbarHeight : 0),accuracy:0.01)
+        let toolbarPoint = NSPoint(x:viewport.midX,y:webview.isFlipped ? viewport.minY + 40 : viewport.maxY - 40)
+        let hit = try XCTUnwrap(webview.hitTest(webview.convert(toolbarPoint,to:parent)))
+        XCTAssertFalse(hit === surface || hit.isDescendant(of:surface),"Native video must not intercept HTML toolbar clicks")
+    }
+
+    @MainActor
     func testRealH264DecodeAndRetirement() async throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("Pixel-buffer inspection requires macOS 14.4") }
         _ = NSApplication.shared
