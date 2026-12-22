@@ -145,7 +145,7 @@ final class HiLinkaNativeViewer {
     var snapshot: [String: Any] {
         ["target": target, "session_id": sessionID, "name": name, "connected": connected, "status": status,
          "frames_received": counters.snapshot(), "open_windows": sizes.count,
-         "windows": sizes.sorted(by: { $0.key < $1.key }).map { id, size in ["window_id": id, "title": topology[id]?.title ?? name, "parent_window_id": topology[id]?.parent_window_id ?? 0, "kind": topology[id]?.kind ?? 0, "width": Int(size.0), "height": Int(size.1), "attached": surfaces[id]?.superview != nil] as [String: Any] },
+         "windows": sizes.sorted(by: { $0.key < $1.key }).map { id, size in ["window_id": id, "title": topology[id]?.title ?? name, "parent_window_id": topology[id]?.parent_window_id ?? 0, "kind": topology[id]?.kind ?? 0, "width": Int(size.0), "height": Int(size.1), "attached": surfaces[id]?.superview != nil,"input":surfaces[id]?.inputDiagnostics ?? [:]] as [String: Any] },
          "apps": apps.map { app in ["bundle_id": app.bundle_id, "name": app.name, "windows": app.windows.map { ["window_id": $0.window_id, "title": $0.title] }] }]
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "HiLinkaRemote", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }

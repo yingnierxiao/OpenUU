@@ -64,6 +64,14 @@ final class HiLinkaNativeSurface: NSView {
                 "window_layout_rect":rect(window?.contentLayoutRect ?? .zero)]
     }
 
+    /// 输入诊断只包含计数与焦点状态，不记录按键或文本内容。
+    var inputDiagnostics: [String: Any] {
+        ["focused": window?.firstResponder === input,
+         "first_responder": window?.firstResponder.map { String(describing:type(of:$0)) } ?? "",
+         "key_window":window?.isKeyWindow ?? false,"app_active":NSApp.isActive,
+         "key_events":input.receivedKeyboardEvents,"text_commits":input.committedTextEvents]
+    }
+
     func syncSize(width: UInt16, height: UInt16) {
         remoteSize = CGSize(width: max(1, Int(width) / 2), height: max(1, Int(height) / 2))
         input.remoteLogicalSize = remoteSize

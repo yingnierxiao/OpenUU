@@ -1183,6 +1183,8 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
 @MainActor
 final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSDraggingSource {
     private let bridge: any ProxyInputSink
+    var receivedKeyboardEvents = 0
+    var committedTextEvents = 0
     private let renderer: VideoDisplayRenderer
     private let onDebugLog: ((String) -> Void)?
     var onBeforePasteShortcut: (() -> Void)?
@@ -1999,6 +2001,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     ]
 
     override func keyDown(with event: NSEvent) {
+        receivedKeyboardEvents += 1
         let mods = event.modifierFlags
         // Shortcuts (Cmd/Ctrl) and control keys bypass IME and go straight as KeyEvents.
         let isShortcut = mods.contains(.command) || mods.contains(.control)
@@ -2083,6 +2086,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     // MARK: - NSTextInputClient (Native Local Chinese IME Support)
 
     func insertText(_ string: Any, replacementRange: NSRange) {
+        committedTextEvents += 1
         markedTextStorage = NSAttributedString()
         let text: String
         if let str = string as? String {
