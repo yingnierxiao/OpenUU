@@ -1,0 +1,3 @@
+import OpenUUDesktop
+
+runStandaloneOpenUUApplication()

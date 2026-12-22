@@ -9,8 +9,14 @@ enum HiLinkaRemoteContext {
         return args[index + 1]
     }
     static var profileURL: URL? { argument("--hilinka-profile").map { URL(fileURLWithPath: $0) } }
-    static var enabled: Bool { profileURL != nil || CommandLine.arguments.contains("--hilinka-identity") }
-    static var configDirectory: URL? { argument("--hilinka-config-dir").map { URL(fileURLWithPath: $0) } }
+    private static let embeddedDirectory = HiLinkaEmbeddedDirectory()
+    static var enabled: Bool { embeddedDirectory.get() != nil || profileURL != nil || CommandLine.arguments.contains("--hilinka-identity") }
+    static var configDirectory: URL? { embeddedDirectory.get() ?? argument("--hilinka-config-dir").map { URL(fileURLWithPath: $0) } }
+
+    static func prepareEmbedded(directory: String) throws {
+        embeddedDirectory.set(URL(fileURLWithPath: directory))
+        try prepare()
+    }
 
     static func prepare() throws {
         guard enabled else { return }

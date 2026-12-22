@@ -12,7 +12,8 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "OpenUUApp", targets: ["OpenUUApp"])
+        .executable(name: "OpenUUApp", targets: ["OpenUUApp"]),
+        .library(name: "HiLinkaRemoteNative", type: .dynamic, targets: ["OpenUUDesktop"])
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0")
@@ -22,8 +23,9 @@ let package = Package(
             name: "COpenUUCore",
             path: "Sources/COpenUUCore"
         ),
-        .executableTarget(
-            name: "OpenUUApp",
+        .executableTarget(name: "OpenUUApp", dependencies: ["OpenUUDesktop"], path: "Sources/Launcher"),
+        .target(
+            name: "OpenUUDesktop",
             dependencies: [
                 "COpenUUCore",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),

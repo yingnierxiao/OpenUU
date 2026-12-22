@@ -9,7 +9,14 @@ internal static class HiLinkaRemoteContext
     public static string? ConfigDirectory { get; private set; }
     public static string? DeviceName { get; private set; }
     public static bool IdentityOnly { get; private set; }
-    public static bool Enabled => ProfilePath != null || IdentityOnly;
+    private static bool _embedded;
+    public static bool Enabled => _embedded || ProfilePath != null || IdentityOnly;
+
+    public static void InitializeEmbedded(string directory, string name)
+    {
+        _embedded = true;
+        Prepare(["--hilinka-config-dir", directory, "--hilinka-device-name", name]);
+    }
 
     public static void Prepare(string[] args)
     {

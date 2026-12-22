@@ -3,6 +3,7 @@ param(
     [switch]$SkipZip = $false,
     [switch]$SkipInstaller = $false,
     [switch]$SyncIcons = $false,
+    [switch]$NativeComponent = $false,
     [string]$OutDir = ""
 )
 
@@ -51,8 +52,10 @@ Write-Host "==> 1/5 Building openuu-core (Rust release cdylib) & openuu-cli..."
 cargo rustc --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-core --release --lib --crate-type cdylib
 if ($LASTEXITCODE -ne 0) { throw "cargo rustc openuu-core failed with exit code $LASTEXITCODE" }
 
-cargo build --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-cli --release
-if ($LASTEXITCODE -ne 0) { throw "cargo build openuu-cli failed with exit code $LASTEXITCODE" }
+if (-not $NativeComponent) {
+    cargo build --manifest-path (Join-Path $RootDir "Cargo.toml") -p openuu-cli --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build openuu-cli failed with exit code $LASTEXITCODE" }
+}
 
 $coreDllSrc = Join-Path $RootDir "target\release\openuu_core.dll"
 if (-not (Test-Path $coreDllSrc)) {
@@ -176,6 +179,7 @@ function Test-PublishDirLocked([string]$Dir) {
 
 $publishDir = if ($OutDir) { $OutDir } else { Join-Path $RootDir "build\OpenUU-Windows" }
 if (Test-PublishDirLocked $publishDir) {
+    if ($NativeComponent) { throw "Native component is in use; close the owning HiLinka test client before rebuilding." }
     $candidates = @(
         (Join-Path $RootDir "build\OpenUU-Windows-v$appVersion"),
         (Join-Path $RootDir "build\OpenUU-Windows-v$appVersion-stage")
@@ -194,8 +198,15 @@ if (Test-Path $publishDir) {
 
 $scValue = if ($SelfContained) { "true" } else { "false" }
 Write-Host "==> 3/5 Publishing OpenUUApp v$appVersion (.NET 8 WPF win-x64, self-contained=$scValue)..."
-& (Join-Path $PSScriptRoot "build-tailscale-plugin.ps1")
-$pluginHash = (Get-FileHash (Join-Path $RootDir "build\plugins\OpenUU-Tailscale-win-x64.exe") -Algorithm SHA256).Hash
+$pluginHash = ""
+$nativeProperties = @()
+if ($NativeComponent) {
+    $scValue = "false"
+    $nativeProperties = @("-p:HiLinkaNativeComponent=true")
+} else {
+    & (Join-Path $PSScriptRoot "build-tailscale-plugin.ps1")
+    $pluginHash = (Get-FileHash (Join-Path $RootDir "build\plugins\OpenUU-Tailscale-win-x64.exe") -Algorithm SHA256).Hash
+}
 dotnet publish $csprojPath `
     -c Release `
     -r win-x64 `
@@ -203,11 +214,30 @@ dotnet publish $csprojPath `
     -p:TailscalePluginHash=$pluginHash `
     -p:PublishSingleFile=false `
     -p:DebugType=embedded `
+    @nativeProperties `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 Copy-Item -Force (Join-Path $nativeOutDir "openuu_core.dll") (Join-Path $publishDir "openuu_core.dll")
 Copy-Item -Force (Join-Path $nativeOutDir "openuu_win_media.dll") (Join-Path $publishDir "openuu_win_media.dll")
+
+if ($NativeComponent) {
+    if (-not $msvcCl) { throw "Native hosting SDK requires the Visual Studio x64 Native Tools environment." }
+    $hostPackage = Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.netcore.app.host.win-x64" -Directory |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+    if (-not $hostPackage) { throw "Missing .NET native host package; restore OpenUUApp win-x64 first." }
+    $hostHeaders = Join-Path $hostPackage.FullName 'runtimes\win-x64\native'
+    Copy-Item (Join-Path $hostHeaders 'nethost.dll') (Join-Path $publishDir 'nethost.dll') -Force
+    $loaderSource = Join-Path $RootDir 'apps\windows\native\hilinka_remote_native.cpp'
+    Push-Location $nativeOutDir
+    try {
+        & $msvcCl.Source /nologo /O2 /MD /EHsc /std:c++17 /LD /DUNICODE /D_UNICODE "/I$hostHeaders" $loaderSource "/Fe:$(Join-Path $publishDir 'hilinka_remote_native.dll')" ole32.lib
+        if ($LASTEXITCODE -ne 0) { throw "Native hosting loader build failed." }
+    } finally { Pop-Location }
+    if (Test-Path (Join-Path $publishDir 'OpenUU.exe')) { throw "Native SDK must not contain a standalone app executable." }
+    Write-Host "Native HiLinka libraries created at $publishDir; no standalone application built."
+    return
+}
 
 # Optional Authenticode signing if configured
 if ($env:OPENUU_WINDOWS_CERT_SHA1) {

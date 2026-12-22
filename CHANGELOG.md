@@ -8,12 +8,16 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
+- Add in-process desktop native SDK targets for HiLinka; native libraries expose private sessions and rendering without launching the standalone OpenUU app.
+
 - Add macOS/Windows native profile and command integration, C ABI mesh bridges, native callback lease ownership and explicit inbound pairing permissions. Media stays on the native transport/rendering path.
 - Add `openuu-core::mesh` Rust APIs for an explicit private IPv4 listener and certificate-pinned client, reusing the host application's existing mesh instead of starting public discovery or relay services.
 - Require a short-lived device/public-key/IP authorization and access code. Revoking or expiring a grant closes existing sessions. File and terminal access are disabled on this path.
 - Add real loopback QUIC regressions for input and large video transport, rejected identities/passwords/certificates, file policy, revocation and expiry. Native UI integration and physical-device acceptance remain separate work.
 
 ### 简体中文
+
+- 新增 HiLinka 进程内桌面原生 SDK 构建目标，由原生库提供私网会话和渲染，不启动独立 OpenUU 应用。
 
 - 新增 macOS/Windows 原生配置及命令接入、C ABI 私网桥、原生回调授权生命周期和独立的入站配对权限，画面保持原生传输与渲染。
 - 新增 `openuu-core::mesh` Rust 接口，显式绑定私网 IPv4，客户端固定校验证书，复用宿主现有 mesh，不启动公网发现或中继。

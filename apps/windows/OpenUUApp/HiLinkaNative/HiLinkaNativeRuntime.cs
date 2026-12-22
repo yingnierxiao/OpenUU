@@ -1,0 +1,77 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows.Threading;
+using OpenUU.App;
+
+namespace OpenUU.HiLinkaNative;
+
+/// <summary>由 HiLinka 进程内的 .NET hosting 入口调用，WPF 窗口运行在同进程专用 STA 线程。</summary>
+public static class HiLinkaNativeRuntime
+{
+    private static readonly Lazy<Dispatcher> Ui = new(() =>
+    {
+        var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                // 只加载原生窗口需要的资源；不调用原应用 Run / OnStartup。
+                var app = new OpenUUApplication { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                app.InitializeComponent();
+                ready.SetResult(Dispatcher.CurrentDispatcher);
+                Dispatcher.Run();
+                GC.KeepAlive(app);
+            }
+            catch (Exception error) { ready.TrySetException(error); }
+        }) { IsBackground = true, Name = "HiLinka remote native UI" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return ready.Task.GetAwaiter().GetResult();
+    });
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static nint Create(nint directory, nint name)
+    {
+        try
+        {
+            var folder = Marshal.PtrToStringUTF8(directory) ?? throw new ArgumentException("Missing private directory.");
+            var model = Marshal.PtrToStringUTF8(name) ?? "HiLinka";
+            return Ui.Value.Invoke(() => GCHandle.ToIntPtr(GCHandle.Alloc(new HiLinkaNativeSession(folder, model))));
+        }
+        catch { return 0; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static nint Action(nint handle, nint request)
+    {
+        object response;
+        try
+        {
+            var json = Marshal.PtrToStringUTF8(request) ?? throw new ArgumentException("Missing native request.");
+            if (json.Length > 262144) throw new ArgumentException("Native request too large.");
+            using var document = JsonDocument.Parse(json);
+            var value = document.RootElement.Clone();
+            var result = Ui.Value.Invoke(() => ((HiLinkaNativeSession)GCHandle.FromIntPtr(handle).Target!).Action(value));
+            response = new { ok = true, result };
+        }
+        catch (Exception error) { response = new { ok = false, error = error.Message }; }
+        return Marshal.StringToCoTaskMemUTF8(JsonSerializer.Serialize(response));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static void Destroy(nint handle)
+    {
+        if (handle == 0) return;
+        try
+        {
+            Ui.Value.Invoke(() =>
+            {
+                var root = GCHandle.FromIntPtr(handle);
+                if (root.Target is HiLinkaNativeSession session) session.Dispose();
+                root.Free();
+            });
+        }
+        catch { /* 进程退出期间调度器可能已停止，此时由操作系统回收本进程资源。 */ }
+    }
+}

@@ -37,3 +37,13 @@ The tests use real QUIC sockets on loopback and include a 256 KiB synthetic vide
 P2P/中继状态应取自宿主 mesh。内层 QUIC 连接并不能证明外层 mesh 是直连。
 
 上面的测试命令使用真实回环 QUIC socket 和 256 KiB 合成视频数据，不衡量画面质量、硬件编解码或真实 NAT 打洞。允许回环网段的构造只在单元测试编译。Android 接入须处理现有 VPN 对应用自身 UID 的排除。macOS、Windows 组件已支持 `--hilinka-profile` 和 `--hilinka-config-dir`，HiLinka 持续更新短期配置并通过用户私有目录发送命令；`--hilinka-identity` 仅输出公开配对信息。画面和输入继续使用现有原生媒体管线，不经过 JSON。入站控制必须单独设置 `allow_control: true`，不能因建立了出站配对而自动获准。
+
+## Embedded desktop SDK / 进程内桌面 SDK
+
+HiLinka must use the native library targets, not launch the standalone OpenUU GUI. macOS builds `libHiLinkaRemoteNative.dylib` with `scripts/build-macos-native-sdk.sh`; Windows builds `hilinka_remote_native.dll` plus managed/media libraries with `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <directory>`. The Windows component currently requires an installed Microsoft .NET Desktop Runtime 8 or later. Its WPF renderer uses a dedicated STA thread inside the HiLinka process. macOS entry points run on the existing AppKit main thread. Both expose `hilinka_desktop_create/action/free_string/destroy`; JSON carries configuration and small control operations only. Video stays on native callbacks and decoding queues.
+
+The embedding app owns device management, pairing, permission UI and windows. No standalone app startup, tray, coordinator, mDNS or Dock proxy process is needed. The macOS SDK currently supplies full-desktop streaming; per-app sharing, mobile embedding, clipboard and audio acceptance remain separate validation items. Compilation and public-identity smoke tests do not prove a real screen/input round trip.
+
+HiLinka 必须使用原生库目标，而不是启动独立 OpenUU 界面。macOS 通过 `scripts/build-macos-native-sdk.sh` 构建 `libHiLinkaRemoteNative.dylib`；Windows 通过 `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <目录>` 构建 `hilinka_remote_native.dll` 与托管、媒体依赖库。Windows 组件当前要求已安装 Microsoft .NET Desktop Runtime 8 或更新版本，WPF 渲染运行在 HiLinka 同一进程的独立 STA 线程；Mac 接口由 HiLinka 已有 AppKit 主线程调用。两端统一暴露 `hilinka_desktop_create/action/free_string/destroy`。JSON 只传配置与少量控制命令，视频直接进入原生回调和解码队列。
+
+设备管理、配对、权限界面和窗口归 HiLinka，不需要启动独立应用、托盘、协调服务、mDNS 或 Dock 代理进程。Mac SDK 当前提供完整桌面流；单应用共享、移动端接入、剪贴板及音频验收仍需单独完成。编译与公开身份冒烟测试不能当作真实画面与输入往返验收。

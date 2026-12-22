@@ -23,6 +23,14 @@
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(HiLinkaNativeComponent)' == 'true'">
+    <OutputType>Library</OutputType>
+    <StartupObject></StartupObject>
+    <UseAppHost>false</UseAppHost>
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <RollForward>LatestMajor</RollForward>
+  </PropertyGroup>
+
   <ItemGroup>
     <AssemblyMetadata Include="TailscalePluginHash" Value="$(TailscalePluginHash)" />
     <ApplicationDefinition Remove="App\App.xaml" />
