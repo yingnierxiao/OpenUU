@@ -1,16 +1,22 @@
 import AppKit
 import Foundation
 
-/// 画面窗口直接属于宿主进程，复用原生解码器，不创建 OpenUU 应用或 Dock 代理子进程。
+/// 每个设备连接共享传输，各远端窗口只持有解码器和可挂载表面。
 @MainActor
 final class HiLinkaNativeViewer {
     let bridge: OpenUUBridge
     let target: String
+    let sessionID = UUID().uuidString.lowercased()
     private let name: String
     private let router = FastVideoRouter()
     private let counters = HiLinkaVideoCounters()
     private let audio = AudioStreamPlayer()
-    private var windows: [UInt32: ProxyWindowController] = [:]
+    private let generation = HostCaptureGeneration()
+    private var surfaces: [UInt32: HiLinkaNativeSurface] = [:]
+    private var sizes: [UInt32: (UInt16, UInt16)] = [:]
+    private var closed: Set<UInt32> = []
+    private var topology: [UInt32: WindowTopologyItem] = [:]
+    private var stopped = false
     private(set) var connected = false
     private(set) var status = ""
     private(set) var apps: [RemoteAppSummary] = []
@@ -23,38 +29,47 @@ final class HiLinkaNativeViewer {
         let router = self.router
         let counters = self.counters
         let audio = self.audio
+        let generation = self.generation
+        let epoch = generation.current
         bridge.onVideoFrame = { [weak self] packet in
-            counters.receivedFrame()
-            // 已创建的窗口直接进入解码队列；只在尺寸改变时调度主线程。
-            if router.routeAndEnqueue(packet) {
-                Task { @MainActor [weak self] in self?.syncWindow(packet) }
+            generation.sendIfCurrent(epoch) {
+                counters.receivedFrame()
+                if router.routeAndEnqueue(packet) {
+                    Task { @MainActor [weak self] in self?.syncWindow(packet) }
+                }
             }
         }
-        bridge.onAudioFrame = { packet in audio.enqueue(packet) }
+        bridge.onAudioFrame = { packet in generation.sendIfCurrent(epoch) { audio.enqueue(packet) } }
         router.onRequestKeyframe = { [weak bridge] id in bridge?.requestKeyframe(windowID: id) }
         bridge.onStatus = { [weak self] message in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !stopped else { return }
                 status = message
                 if message.hasPrefix("connected to host:") {
                     connected = true
+                    bridge.requestAppList()
                     bridge.startRemoteSession(bundleID: MultiWindowCaptureManager.fullDesktopBundleID)
                 } else if message.contains("disconnected") || message.hasPrefix("connect failed:") {
-                    connected = false
-                    closeWindows()
+                    disconnect()
                 }
             }
         }
         bridge.onControlEvent = { [weak self] event in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !stopped else { return }
                 if let apps = event.apps { self.apps = apps }
-                if event.type == "cursor_update", let kind = event.kind {
-                    for window in windows.values { window.applyCursor(kind: kind) }
+                if event.type == "window_topology", let items = event.windows {
+                    let current = Set(items.map(\.window_id))
+                    for id in Array(topology.keys) where !current.contains(id) { closeWindow(id, localClose:false) }
+                    for item in items where topology[item.window_id] == nil && !closed.contains(item.window_id) { router.unsuppress(windowID:item.window_id) }
+                    topology = Dictionary(items.map { ($0.window_id, $0) }, uniquingKeysWith: { _, latest in latest })
+                }
+                if event.type == "cursor" || event.type == "cursor_update", let kind = event.kind {
+                    for surface in surfaces.values { surface.input.applyRemoteCursor(kind: kind) }
                 }
                 if event.type == "link_quality" {
                     let link = SessionLink(tier: StreamNetworkTier(rawValue: event.link_mode ?? "wan_direct") ?? .wanDirect, transport: event.link_transport, rtt: event.rtt_ms ?? 0)
-                    for window in windows.values { window.setSessionLink(link) }
+                    for surface in surfaces.values { surface.input.setSessionLink(link) }
                 }
             }
         }
@@ -66,37 +81,71 @@ final class HiLinkaNativeViewer {
     }
 
     func disconnect() {
-        bridge.disconnect()
+        guard !stopped else { return }
+        stopped = true
+        generation.advance()
         connected = false
-        closeWindows()
+        for surface in surfaces.values { surface.retire() }
+        surfaces.removeAll()
+        sizes.removeAll()
+        topology.removeAll()
+        router.clear()
+        audio.stop()
+        bridge.disconnect()
     }
 
-    private func closeWindows() {
-        for window in windows.values { window.closeProgrammatically() }
-        windows.removeAll()
-        audio.stop()
+    func startApp(bundleID: String, windowID: UInt32) throws {
+        guard connected, !stopped,
+              bundleID == MultiWindowCaptureManager.fullDesktopBundleID || apps.contains(where: { $0.bundle_id == bundleID }) else { throw failure("无效的远端应用") }
+        let ids = bundleID == MultiWindowCaptureManager.fullDesktopBundleID
+            ? [MultiWindowCaptureManager.fullDesktopWindowID]
+            : apps.first(where: { $0.bundle_id == bundleID })?.windows.map(\.window_id) ?? []
+        for id in ids { closed.remove(id); router.unsuppress(windowID:id) }
+        bridge.startRemoteSession(bundleID:bundleID,windowID:windowID)
+    }
+
+    func closeWindow(_ id: UInt32, localClose: Bool = true) {
+        if localClose { closed.insert(id) }
+        let renderer = router.renderer(for: id)
+        router.suppress(windowID: id)
+        if let surface = surfaces.removeValue(forKey: id) { surface.retire() }
+        else { renderer.retireEmbeddedSurface() }
+        sizes.removeValue(forKey: id)
+        if localClose { bridge.stopRemoteSession(windowID: id) }
+    }
+
+    func surface(windowID: UInt32, parent: NSView?, command: [String: Any]) throws {
+        guard connected, !stopped, !closed.contains(windowID), let size = sizes[windowID] else { throw failure("远控窗口已关闭") }
+        switch command["action"] as? String {
+        case "attach":
+            guard let parent else { throw failure("缺少宿主视图") }
+            let surface: HiLinkaNativeSurface
+            if let existing = surfaces[windowID] { surface = existing }
+            else {
+                surface = HiLinkaNativeSurface(bridge: bridge, renderer: router.renderer(for: windowID), windowID: windowID)
+                surfaces[windowID] = surface
+                surface.syncSize(width: size.0, height: size.1)
+            }
+            try surface.attach(to: parent, rect: command)
+        case "resize": try surfaces[windowID]?.update(rect: command)
+        case "focus": surfaces[windowID]?.focus(command["focused"] as? Bool == true)
+        case "detach": surfaces[windowID]?.detach()
+        default: throw failure("不支持的画面操作")
+        }
     }
 
     private func syncWindow(_ packet: EncodedVideoPacket) {
-        guard connected else { return }
-        let controller: ProxyWindowController
-        if let existing = windows[packet.windowID] { controller = existing }
-        else {
-            controller = ProxyWindowController(bridge: bridge, renderer: router.renderer(for: packet.windowID), title: "HiLinka · \(name)")
-            controller.onWindowClosedByUser = { [weak self] id in
-                self?.bridge.stopRemoteSession(windowID: id)
-                self?.router.suppress(windowID: id)
-                self?.windows.removeValue(forKey: id)
-            }
-            windows[packet.windowID] = controller
-        }
-        controller.syncRemoteFrameSize(windowID: packet.windowID, width: packet.width, height: packet.height)
-        controller.showWindow(nil)
+        guard connected, !stopped, !closed.contains(packet.windowID) else { return }
+        sizes[packet.windowID] = (packet.width, packet.height)
+        surfaces[packet.windowID]?.syncSize(width: packet.width, height: packet.height)
         router.markWindowSynced(windowID: packet.windowID, width: packet.width, height: packet.height)
     }
 
     var snapshot: [String: Any] {
-        ["target": target, "connected": connected, "status": status, "frames_received": counters.snapshot(),
-         "open_windows": windows.count, "apps": apps.map { app in ["bundle_id": app.bundle_id, "name": app.name, "windows": app.windows.map { ["window_id": $0.window_id, "title": $0.title] }] }]
+        ["target": target, "session_id": sessionID, "name": name, "connected": connected, "status": status,
+         "frames_received": counters.snapshot(), "open_windows": sizes.count,
+         "windows": sizes.sorted(by: { $0.key < $1.key }).map { id, size in ["window_id": id, "title": topology[id]?.title ?? name, "parent_window_id": topology[id]?.parent_window_id ?? 0, "kind": topology[id]?.kind ?? 0, "width": Int(size.0), "height": Int(size.1), "attached": surfaces[id]?.superview != nil] as [String: Any] },
+         "apps": apps.map { app in ["bundle_id": app.bundle_id, "name": app.name, "windows": app.windows.map { ["window_id": $0.window_id, "title": $0.title] }] }]
     }
+    private func failure(_ message: String) -> NSError { NSError(domain: "HiLinkaRemote", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 }

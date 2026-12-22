@@ -89,7 +89,7 @@ final class HostAppLibraryCatalog {
     func buildAppList(
         includeInstalled: Bool,
         compactIcons: Bool = false,
-        zoomCoordinator: MobileViewportCoordinator,
+        zoomCoordinator: MobileViewportCoordinator?,
         virtualDisplayID: CGDirectDisplayID
     ) async -> [RemoteAppSummary] {
         let myPID = ProcessInfo.processInfo.processIdentifier
@@ -268,7 +268,7 @@ final class HostAppLibraryCatalog {
             }
 
             let isZoomable = MobileZoomBook.isZoomable(bid)
-            let zoomSteps = Int32(zoomCoordinator.currentZoomSteps(for: bid, deviceKind: zoomCoordinator.activeSpec?.deviceKind ?? "phone"))
+            let zoomSteps = Int32(zoomCoordinator?.currentZoomSteps(for: bid, deviceKind: zoomCoordinator?.activeSpec?.deviceKind ?? "phone") ?? 0)
             let iconB64 = listIcon(bid, fallback: app.icon)
 
             let summary = RemoteAppSummary(
@@ -361,10 +361,10 @@ final class HostAppLibraryCatalog {
             refreshInstalledCacheIfNeeded(excludingBundleID: myBundleID)
             for item in installedCache where !runningBundleIDs.contains(item.bundleID) {
                 let isZoomable = MobileZoomBook.isZoomable(item.bundleID)
-                let zoomSteps = Int32(zoomCoordinator.currentZoomSteps(
+                let zoomSteps = Int32(zoomCoordinator?.currentZoomSteps(
                     for: item.bundleID,
-                    deviceKind: zoomCoordinator.activeSpec?.deviceKind ?? "phone"
-                ))
+                    deviceKind: zoomCoordinator?.activeSpec?.deviceKind ?? "phone"
+                ) ?? 0)
                 result.append(
                     RemoteAppSummary(
                         bundle_id: item.bundleID,

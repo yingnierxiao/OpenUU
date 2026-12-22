@@ -252,6 +252,8 @@ final class VideoDisplayRenderer: @unchecked Sendable {
     private var lastPPS: Data?
     private var lastCodec: UInt8 = 0
     private var maxJitterLeadSec: Double = 0.038
+    private var enqueuedSampleCount: UInt64 = 0
+    private var embeddedSurfaceRetired = false
     private let renderQueue = DispatchQueue(label: "ren.onekb.openuu.render", qos: .userInteractive)
 
     var onTelemetryUpdated: ((VideoStreamTelemetry) -> Void)?
@@ -318,7 +320,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
             displayLayer.controlTimebase = tb
         }
         renderQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.embeddedSurfaceRetired else { return }
             self.sbRenderer = renderer
             let wasConfigured = self.isConfiguredOnMainActor
             self.isConfiguredOnMainActor = true
@@ -429,9 +431,37 @@ final class VideoDisplayRenderer: @unchecked Sendable {
         }
     }
 
+    /// 仅按需读取低频诊断，视频数据与像素不会跨越业务状态接口。
+    @MainActor
+    func embeddedDiagnostics() -> [String: String] {
+        renderQueue.sync {
+            ["configured": String(isConfiguredOnMainActor), "retired": String(embeddedSurfaceRetired),
+             "samples": String(enqueuedSampleCount), "format": String(formatDescription != nil),
+             "cached_packets": String(cachedGopPackets.count), "layer_bounds": String(describing: displayLayer.bounds),
+             "status": String(describing: sbRenderer?.status), "error": String(describing: sbRenderer?.error),
+             "timebase": String(controlTimebase.map { CMTimebaseGetTime($0).seconds } ?? -1)]
+        }
+    }
+
+    /// 先清空解码队列再卸载图层；晚到的网络帧会在队列内被拒绝。
+    @MainActor
+    func retireEmbeddedSurface() {
+        renderQueue.sync {
+            embeddedSurfaceRetired = true
+            cachedGopPackets.removeAll()
+            onRequestKeyframe = nil
+            onTelemetryUpdated = nil
+            sbRenderer?.flush()
+            sbRenderer = nil
+        }
+        displayLayer.flushAndRemoveImage()
+        displayLayer.removeFromSuperlayer()
+    }
+
     func enqueue(packet: EncodedVideoPacket) {
         renderQueue.async { [weak self] in
-            self?.processAnnexB(packet: packet, cachePacket: true)
+            guard let self, !self.embeddedSurfaceRetired else { return }
+            self.processAnnexB(packet: packet, cachePacket: true)
         }
     }
 
@@ -701,6 +731,7 @@ final class VideoDisplayRenderer: @unchecked Sendable {
                 )
             }
             renderer.enqueue(sampleBuffer)
+            enqueuedSampleCount &+= 1
         }
     }
 

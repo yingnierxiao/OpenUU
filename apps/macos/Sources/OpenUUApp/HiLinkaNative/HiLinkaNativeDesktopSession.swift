@@ -7,6 +7,7 @@ import Foundation
 final class HiLinkaNativeDesktopSession {
     private let bridge: OpenUUBridge
     private let injector = InputInjector()
+    private let catalog = HostAppLibraryCatalog()
     private var capture: MultiWindowCaptureManager?
     private let generation = HostCaptureGeneration()
     private var viewers: [String: HiLinkaNativeViewer] = [:]
@@ -17,6 +18,7 @@ final class HiLinkaNativeDesktopSession {
     private var errorMessage = ""
     private let controlGeneration = HostCaptureGeneration()
     private var leaseExpiresAt: TimeInterval = 0
+    private var authorizationBinding: Data?
     private var leaseTimer: Timer?
 
     init(directory: String, name: String) throws {
@@ -51,8 +53,11 @@ final class HiLinkaNativeDesktopSession {
             if binding != next { stopHost(); disconnect() }
             binding = next
             profile = json
-            // 刷新授权前撤销已排队的旧输入，避免撤销后继续注入。
-            controlGeneration.advance()
+            // 只有权限集合改变才丢弃已排队输入；正常续租不打断键鼠。
+            var scope = value as? [String: Any] ?? [:]
+            scope.removeValue(forKey: "lease_expires_at")
+            let bindingData = try JSONSerialization.data(withJSONObject: scope, options: [.sortedKeys])
+            if authorizationBinding != bindingData { controlGeneration.advance(); authorizationBinding = bindingData }
             let valid = bridge.configureMesh(json)
             for viewer in viewers.values { _ = viewer.bridge.configureMesh(json) }
             guard valid, let expires = (value as? [String: Any])?["lease_expires_at"] as? NSNumber,
@@ -83,6 +88,14 @@ final class HiLinkaNativeDesktopSession {
             let viewer = HiLinkaNativeViewer(target: target, name: input["name"] as? String ?? target, deviceName: deviceName, profile: profile)
             viewers[target] = viewer
             guard viewer.connect(port: UInt16(exactly: input["port"] as? Int ?? 39481) ?? 39481, code: code) else { throw failure("原生远控连接启动失败") }
+        case "close_window":
+            guard let viewer = selectedViewer(input), let id = input["window_id"] as? UInt32 else { throw failure("远控窗口已失效") }
+            viewer.closeWindow(id)
+        case "start_app":
+            guard let viewer = selectedViewer(input), viewer.connected,
+                  let bundle = input["bundle_id"] as? String,
+                  bundle == MultiWindowCaptureManager.fullDesktopBundleID || viewer.apps.contains(where: { $0.bundle_id == bundle }) else { throw failure("无效的远端应用") }
+            try viewer.startApp(bundleID: bundle, windowID: input["window_id"] as? UInt32 ?? 0)
         case "disconnect": disconnect()
         case "input_text":
             guard let target = input["target"] as? String, let viewer = viewers[target], viewer.connected,
@@ -94,12 +107,32 @@ final class HiLinkaNativeDesktopSession {
         return snapshot
     }
 
+    private func selectedViewer(_ input: [String: Any]) -> HiLinkaNativeViewer? {
+        guard let target = input["target"] as? String, let id = input["session_id"] as? String,
+              let viewer = viewers[target], viewer.sessionID == id else { return nil }
+        return viewer
+    }
+
+    func surface(parent: NSView?, command: [String: Any]) throws {
+        guard leaseExpiresAt > Date().timeIntervalSince1970,
+              let viewer = selectedViewer(command), let id = command["window_id"] as? UInt32 else { throw failure("画面授权已失效") }
+        try viewer.surface(windowID: id, parent: parent, command: command)
+    }
+
     private func receive(_ event: ControlEventMessage) {
         guard hostRunning else { return }
         guard leaseExpiresAt > Date().timeIntervalSince1970 else { expireAuthorization(); return }
         switch event.type {
+        case "list_apps_req":
+            let epoch = generation.current
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let apps = await catalog.buildAppList(includeInstalled: false, compactIcons: true, zoomCoordinator: nil, virtualDisplayID: 0)
+                guard hostRunning, generation.current == epoch, leaseExpiresAt > Date().timeIntervalSince1970 else { return }
+                bridge.sendAppList(apps)
+            }
         case "start_session":
-            guard event.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID else { return }
+            guard let bundle = event.bundle_id, !bundle.isEmpty, bundle.utf8.count <= 1024 else { return }
             if capture == nil {
                 let manager = MultiWindowCaptureManager()
                 let sender = bridge
@@ -112,11 +145,19 @@ final class HiLinkaNativeDesktopSession {
                 manager.onEncodedAudio = { codec, flags, channels, sampleRate, timestamp, data in
                     generation.sendIfCurrent(current) { sender.sendAudioFrame(codec: codec, flags: flags, channels: channels, sampleRate: sampleRate, timestampUS: timestamp, data: data) }
                 }
+                manager.onTopologyChanged = { items in sender.sendWindowTopology(items, generation: generation, session: current) }
+                manager.onWindowContentInset = { [weak self] id, inset in self?.injector.setContentInset(for: id, inset: inset) }
                 manager.onStatus = { [weak self] status in self?.errorMessage = status }
                 capture = manager
             }
-            if let manager = capture { Task { await manager.addSharedApp(bundleID: MultiWindowCaptureManager.fullDesktopBundleID) } }
-        case "stop_session": stopCapture()
+            if let manager = capture {
+                Task { @MainActor in
+                    if let id = event.window_id, id != 0 { await manager.focusAndShareSpecificWindow(bundleID: bundle, windowID: id) }
+                    else { await manager.addSharedApp(bundleID: bundle) }
+                }
+            }
+        case "stop_session":
+            if let manager = capture, let id = event.window_id { Task { await manager.stopWindow(windowID: id) } }
         case "request_keyframe":
             if let manager = capture { Task { await manager.requestClientKeyframe(windowID: event.window_id ?? 0) } }
         case "mouse", "scroll", "key", "text_commit": injector.handleControlEvent(event)
@@ -135,6 +176,7 @@ final class HiLinkaNativeDesktopSession {
         leaseTimer?.invalidate()
         leaseTimer = nil
         leaseExpiresAt = 0
+        authorizationBinding = nil
         stopHost()
         disconnect()
     }

@@ -36,6 +36,9 @@ def main():
 
     assert not create(None, b"HiLinka native regression")
     assert consume(last_error()).strip(), "Initialization error was lost"
+    surface = getattr(library, "hilinka_desktop_surface", None)
+    if surface is not None:
+        surface.argtypes, surface.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p], ctypes.c_void_p
     identities = []
     with tempfile.TemporaryDirectory(prefix="hilinka-native-regression-") as root:
         for account in ("account-a", "account-b", "account-a"):
@@ -51,6 +54,10 @@ def main():
                 status = request(handle, {"action": "status"})
                 assert status["ok"] and status["result"]["pid"] == os.getpid()
                 assert not status["result"]["host_running"]
+                if surface is not None:
+                    invalid = {"action":"attach","target":"10.0.0.55","session_id":"untrusted","window_id":1,"x":0,"y":0,"width":1,"height":1}
+                    assert not json.loads(consume(surface(handle, None, json.dumps(invalid).encode())))["ok"], "Unbound viewer was allowed"
+                assert not request(handle, {"action":"close_window","target":"10.0.0.55","session_id":"untrusted","window_id":1})["ok"]
                 assert not request(handle, {"action": "unsupported"})["ok"]
                 assert not request(handle, {"action": "configure", "profile": {}})["ok"]
                 assert not request(handle, {"action": "host", "enabled": True, "port": 39481, "access_code": "test-only-access"})["ok"]

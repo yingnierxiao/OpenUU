@@ -58,3 +58,20 @@ The embedded SDK currently reuses AppKit/WPF viewer windows. These are not the f
 Run python3 scripts/smoke-native-sdk.py <library> on the build host to verify initialization diagnostics, in-process ownership, account identity isolation/retention and rejection of an unauthorized listener. This regression does not capture or control the desktop.
 
 在构建主机执行 python3 scripts/smoke-native-sdk.py <动态库>，验证初始化诊断、进程归属、账号身份隔离及保留、无授权监听拒绝。该回归不采集或控制桌面，不能当作真实互控验收。
+
+
+## macOS surface ABI / macOS 画面表面
+
+`hilinka_desktop_surface(handle, parent_nsview, request_json)` attaches a native video/input surface to a trusted host view. The host obtains the pointer internally; never expose it to HTML. Requests carry `action`, `target`, `session_id`, `window_id` and normalized `x/y/width/height` in `[0,1]`. `attach`, `resize`, `focus` and `detach` operate only on an active authorized viewer. Replies use the existing JSON/free-string ownership contract. Close the matching native window with `close_window` before destroying the host window. This stops sharing that view; it does not close the remote application. A new connection receives a different session ID. Video stays in native decoder queues.
+
+该 ABI 由宿主传入可信 NSView；HTML 只提交布局比例，不能传入指针。操作绑定有效授权、设备会话和远端窗口编号。关闭宿主窗口前调用 `close_window` 停止对应分享并释放输入/解码资源，不退出远端应用。重新连接会生成新的会话编号。窗口状态经低频 JSON 同步，视频不经过 JSON。Windows 目前尚未提供该表面接口。
+
+Native regression (requires macOS 14.4+ for displayed pixel-buffer inspection; fixture is an FFmpeg-generated 320x180 SMPTE H.264 frame):
+
+原生回归命令（读取显示像素缓冲需要 macOS 14.4+；测试素材为 FFmpeg 生成的 320×180 SMPTE H.264 帧）：
+
+```sh
+swift test --disable-sandbox --package-path apps/macos -c release --filter NativeSurfaceTests
+```
+
+The three native regressions cover real H.264 decode, native geometry/input release and WKWebView/native hit-area separation; they do not prove remote capture, network transport or actual two-device control. 三项测试验证真实 H.264 解码、原生布局与输入释放、WKWebView/原生画面的点击区域隔离，不能代替两台设备的采集、传输和互控验收。

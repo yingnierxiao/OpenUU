@@ -19,6 +19,7 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0")
     ],
     targets: [
+        .testTarget(name: "HiLinkaNativeTests", dependencies: ["OpenUUDesktop"], path: "Tests/HiLinkaNativeTests", resources: [.copy("Fixtures")]),
         .systemLibrary(
             name: "COpenUUCore",
             path: "Sources/COpenUUCore"

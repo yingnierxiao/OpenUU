@@ -1,0 +1,101 @@
+import AppKit
+
+/// 可挂载到宿主内容视图的原生画面；窗口、工具栏和状态由 HiLinka 管理。
+@MainActor
+final class HiLinkaNativeSurface: NSView {
+    let input: ProxyInteractiveView
+    private let renderer: VideoDisplayRenderer
+    private var remoteSize = CGSize(width: 960, height: 680)
+    private var windowObserver: NSObjectProtocol?
+    private var retired = false
+
+    init(bridge: any ProxyInputSink, renderer: VideoDisplayRenderer, windowID: UInt32) {
+        self.renderer = renderer
+        input = ProxyInteractiveView(bridge: bridge, renderer: renderer)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
+        input.remoteWindowID = windowID
+        input.isHoverBarSuppressed = true
+        input.layer?.cornerRadius = 0
+        addSubview(input)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func attach(to parent: NSView, rect: [String: Any]) throws {
+        guard !retired else { throw failure("画面已释放") }
+        if superview !== parent {
+            removeFromSuperview()
+            parent.addSubview(self, positioned: .above, relativeTo: nil)
+        }
+        try update(rect: rect)
+    }
+
+    func update(rect: [String: Any]) throws {
+        guard let parent = superview,
+              let x = rect["x"] as? Double, let y = rect["y"] as? Double,
+              let width = rect["width"] as? Double, let height = rect["height"] as? Double,
+              [x, y, width, height].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }),
+              width > 0, height > 0, x + width <= 1.000001, y + height <= 1.000001 else { throw failure("无效的画面区域") }
+        // DOM 使用左上角坐标；宿主 NSView 可能使用左下角坐标。
+        let nativeX = x * parent.bounds.width
+        let nativeY = y * parent.bounds.height
+        let nativeWidth = width * parent.bounds.width
+        let nativeHeight = height * parent.bounds.height
+        let top = parent.isFlipped ? nativeY : parent.bounds.height - nativeY - nativeHeight
+        frame = NSRect(x: nativeX, y: top, width: nativeWidth, height: nativeHeight).intersection(parent.bounds)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    func syncSize(width: UInt16, height: UInt16) {
+        remoteSize = CGSize(width: max(1, Int(width) / 2), height: max(1, Int(height) / 2))
+        input.remoteLogicalSize = remoteSize
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        // 在原生层保留等比留黑，输入使用相同的内容矩形，避免缩放后的坐标偏移。
+        let scale = min(bounds.width / remoteSize.width, bounds.height / remoteSize.height)
+        let size = CGSize(width: remoteSize.width * scale, height: remoteSize.height * scale)
+        input.frame = NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        input.needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let observer = windowObserver { NotificationCenter.default.removeObserver(observer) }
+        windowObserver = nil
+        if let window {
+            window.acceptsMouseMovedEvents = true
+            windowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.input.releaseAllTrackedInput() }
+            }
+        } else { input.releaseAllTrackedInput() }
+    }
+
+    func focus(_ focused: Bool) {
+        if focused {
+            window?.makeFirstResponder(input)
+            renderer.refreshAfterWindowWake()
+        } else { input.releaseAllTrackedInput() }
+    }
+
+    func detach() {
+        input.releaseAllTrackedInput()
+        removeFromSuperview()
+    }
+
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        detach()
+        input.removeFromSuperview()
+        renderer.retireEmbeddedSurface()
+    }
+
+    private func failure(_ message: String) -> NSError { NSError(domain: "HiLinkaRemoteSurface", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+}

@@ -1248,6 +1248,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     private var isLocalLeftMouseDown = false
     private var didStartLocalDragOut = false
     private var activeSentKeys: [UInt16: TrackedKeyPress] = [:]
+    private var activeMouseButtons: [UInt32: (Float, Float)] = [:]
     private var localKeyUpMonitor: Any?
     private var remoteCopyChangeCount: Int?
 
@@ -1516,6 +1517,17 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         }
     }
 
+    /// 宿主失焦或卸载表面时成对释放按键和鼠标，避免远端残留拖动。
+    func releaseAllTrackedInput() {
+        releaseAllTrackedKeys()
+        isLocalLeftMouseDown = false
+        for (button, point) in activeMouseButtons {
+            bridge.sendMouse(windowID: remoteWindowID, x: point.0, y: point.1, type: 2, button: button, clickCount: 1, modifiers: 0)
+        }
+        activeMouseButtons.removeAll(keepingCapacity: true)
+        unmarkText()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingArea {
@@ -1577,6 +1589,11 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseAllTrackedInput()
+        return super.resignFirstResponder()
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -1745,6 +1762,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         activeDraggedOutBlobIDs.removeAll()
         lastDragEvent = event
         let (x, y) = remotePoint(from: event)
+        activeMouseButtons[0] = (x, y)
         onDebugLog?(L10n.f("log.proxy_sent_click", x, y, remoteWindowID))
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 1, button: 0, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
@@ -1764,6 +1782,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
                 DragOutTransferCoordinator.shared.abandonUnclaimedDragOut(blobID: item.blobID)
             }
         }
+        activeMouseButtons.removeValue(forKey: 0)
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 0, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
@@ -1782,6 +1801,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             return
         }
         let (x, y) = remotePoint(from: event)
+        if activeMouseButtons[0] != nil { activeMouseButtons[0] = (x, y) }
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 0, modifiers: modifierMask(event.modifierFlags))
     }
 
@@ -1866,10 +1886,12 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             window?.makeFirstResponder(self)
         }
         let (x, y) = remotePoint(from: event)
+        activeMouseButtons[1] = (x, y)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 1, button: 1, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        activeMouseButtons.removeValue(forKey: 1)
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 1, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
@@ -1877,6 +1899,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     override func rightMouseDragged(with event: NSEvent) {
         updateDebugHUDDodge(for: convert(event.locationInWindow, from: nil))
         let (x, y) = remotePoint(from: event)
+        if activeMouseButtons[1] != nil { activeMouseButtons[1] = (x, y) }
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 1, modifiers: modifierMask(event.modifierFlags))
     }
 
@@ -1885,10 +1908,12 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
             window?.makeFirstResponder(self)
         }
         let (x, y) = remotePoint(from: event)
+        activeMouseButtons[2] = (x, y)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 1, button: 2, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func otherMouseUp(with event: NSEvent) {
+        activeMouseButtons.removeValue(forKey: 2)
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 2, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
@@ -1896,6 +1921,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     override func otherMouseDragged(with event: NSEvent) {
         updateDebugHUDDodge(for: convert(event.locationInWindow, from: nil))
         let (x, y) = remotePoint(from: event)
+        if activeMouseButtons[2] != nil { activeMouseButtons[2] = (x, y) }
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 2, modifiers: modifierMask(event.modifierFlags))
     }
 

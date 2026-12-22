@@ -8,6 +8,7 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
+- Add macOS attach/resize/focus/detach surface ABI and session/window metadata for Tauri-owned viewers. Retain native video/IME, aspect-correct input, key release on focus loss and decoder retirement; wire host app enumeration/selected-window capture. Add native geometry and real H.264 decoder regressions. Windows surface conversion and physical-device acceptance remain pending.
 - Preserve native initialization errors, expire embedded listeners and windows when authorization lapses, and add a cross-platform SDK lifecycle/account-isolation regression. Windows SDK builds use UTF-8 and exclude linker artifacts.
 - Add in-process desktop native SDK targets for HiLinka; native libraries expose private sessions and rendering without launching the standalone OpenUU app.
 
@@ -18,6 +19,7 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### 简体中文
 
+- 新增 macOS 表面挂载、布局、焦点、解绑 ABI 和会话/窗口元数据，由 Tauri 管理观看窗口。保留原生视频与输入法、等比坐标映射、失焦按键释放和解码器退出，并接入被控应用目录与选定窗口采集；新增布局和真实 H.264 解码回归。Windows 表面迁移和真机验收尚待完成。
 - 保留原生初始化失败原因，授权到期时停止内嵌监听与窗口，并新增跨平台 SDK 生命周期与账号隔离回归；Windows SDK 使用 UTF-8 编译并剔除链接器产物。
 - 新增 HiLinka 进程内桌面原生 SDK 构建目标，由原生库提供私网会话和渲染，不启动独立 OpenUU 应用。
 
