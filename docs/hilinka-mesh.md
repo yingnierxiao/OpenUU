@@ -1,0 +1,39 @@
+# HiLinka mesh integration / HiLinka 私网接入
+
+## English
+
+This fork exposes `openuu_core::mesh::{MeshNetwork, MeshPeer, MeshHost, connect_mesh}` for an application that already owns a private network. It uses OpenUU's existing authenticated QUIC transport and native media/control protocol. It does not create a TUN, enumerate peers, register with a coordinator, start mDNS, or dial public relays. The existing standalone OpenUU APIs retain their behavior.
+
+The caller constructs an aligned RFC1918 IPv4 network and binds `MeshHost` to its exact mesh IP. Wildcard, public and outside-network listeners are rejected before opening a socket. Port zero is available for local testing; production callers must advertise the returned port.
+
+`MeshPeer` contains an OpenUU device ID, authenticated public key, certificate fingerprint, assigned mesh IP and monotonic expiry. The host application must obtain this binding through its authenticated control plane or an explicit pairing workflow. **Being on the mesh or knowing the access code does not grant remote-control permission.** Do not derive authorization from untrusted device names or IP addresses alone.
+
+Grants last at most 300 seconds. Call `replace_authorized_peers` with fresh grants after an authorized control-plane refresh, or an empty list to revoke all clients. Missing, changed or expired grants close existing sessions, even when the control plane is unavailable. A client connection is also bounded by its supplied host grant; call `renew_host_authorization` before expiry after a verified control-plane refresh to keep the same session. Expired or changed identities require a new handshake. Dropping a `MeshConnection` closes it; dropping a `MeshHost` closes all of its connections.
+
+The API always requires the access code, including for identities trusted by the standalone app. It disables remote files and terminal service before the host handshake. Keyboard/mouse/video channels are exposed only after the authenticated identity, source mesh IP and current grant match. The host must still obtain the operating system's capture/input permissions and decide whether to forward those events. This module does not inject input or capture a real screen itself.
+
+The host application must report its own mesh path (UDP P2P, TCP P2P or relay). An inner QUIC connection is not evidence that the outer mesh connection is direct.
+
+Run the isolated regression:
+
+```sh
+cargo test --locked -p openuu-core --lib mesh::tests
+```
+
+The tests use real QUIC sockets on loopback and include a 256 KiB synthetic video payload; they do not measure screen quality, hardware codecs or physical NAT traversal. Loopback network construction is only compiled in unit tests. Android integration must account for application UID exclusions from the existing VPN. This release has no HiLinka native UI entry point yet.
+
+## 简体中文
+
+本 fork 通过 `openuu_core::mesh::{MeshNetwork, MeshPeer, MeshHost, connect_mesh}` 接入已拥有私网的宿主应用，复用 OpenUU 现有 QUIC 鉴权、媒体和控制协议。不创建 TUN，不自行枚举设备，不注册协调服务，不启动 mDNS，不连接公网中继。独立 OpenUU 原有接口保持原行为。
+
+宿主传入对齐的 RFC1918 IPv4 网段，将 `MeshHost` 绑定到本机确切的 mesh 地址。通配、公网及网段外监听地址会在创建 socket 前被拒绝。测试可用端口零，正式调用方须公布实际返回的监听端口。
+
+`MeshPeer` 保存 OpenUU 设备编号、认证公钥、证书指纹、分配的 mesh IP 和单调时钟到期时间。宿主必须通过已鉴权控制面或明确的配对流程取得这组身份绑定。**仅获准入网或知道访问码，均不自动获得远控权限。** 不能通过不可信设备名或 IP 地址推导授权。
+
+授权最长 300 秒。控制面确认后调用 `replace_authorized_peers` 更新授权，传空列表可撤销全部客户端。授权移除、身份变化或过期会关闭已有会话，控制面离线也不会延长权限。客户端会话同样受传入的被控设备授权期限限制；控制面验证通过后，可在到期前调用 `renew_host_authorization` 保持原会话。已经到期或身份变化时必须重新握手。释放 `MeshConnection` 会关闭连接，释放 `MeshHost` 会关闭其全部会话。
+
+这条路径始终要求访问码，不继承独立应用的信任设备免密设置。被控握手前关闭文件和终端服务。只有认证身份、来源 mesh IP 和有效授权匹配后，才向宿主返回键鼠与视频通道。宿主仍负责录屏、辅助功能等系统权限，以及决定是否执行输入事件；本模块不自行捕获真实屏幕或注入输入。
+
+P2P/中继状态应取自宿主 mesh。内层 QUIC 连接并不能证明外层 mesh 是直连。
+
+上面的测试命令使用真实回环 QUIC socket 和 256 KiB 合成视频数据，不衡量画面质量、硬件编解码或真实 NAT 打洞。允许回环网段的构造只在单元测试编译。Android 接入须处理现有 VPN 对应用自身 UID 的排除。当前尚无 HiLinka 原生界面入口。

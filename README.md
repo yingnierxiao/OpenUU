@@ -4,6 +4,8 @@
 
 <h1 align="center">OpenUU</h1>
 
+> **HiLinka fork development:** `openuu-core::mesh` adds private-network-only Rust session APIs with certificate and device identity verification, short-lived authorization, and live revocation. The host application supplies its own mesh routing and authorized device bindings. This API does not start public discovery or relay services; file and terminal access are disabled. Native desktop/mobile UI integration is not included yet. See [the integration contract](docs/hilinka-mesh.md).
+
 <p align="center">
   <b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://openuu.1kb.ren">Website</a>
 </p>

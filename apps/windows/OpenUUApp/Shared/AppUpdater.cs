@@ -12,10 +12,10 @@ namespace OpenUU.Shared;
 
 public static class AppVersion
 {
-    public const string Fallback = "0.13.0";
+    public const string Fallback = "0.14.0";
     /// Non-empty prerelease suffix (e.g. "exp.1") marks a Beta build and shows the BETA tag.
     /// Leave empty ("") on stable releases.
-    public const string PrereleaseTag = "exp.5";
+    public const string PrereleaseTag = "exp.1";
 
     public static string Current
     {
