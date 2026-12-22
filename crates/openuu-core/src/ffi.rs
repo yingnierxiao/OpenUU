@@ -1,4 +1,5 @@
 mod mesh;
+pub use mesh::{openuu_mesh_enable, openuu_mesh_identity_json, openuu_mesh_configure};
 mod mesh_profile;
 mod mesh_peer_record;
 mod mesh_state;

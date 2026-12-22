@@ -396,7 +396,7 @@ fn encode_icon_path_to_png_b64(path: &Path) -> Option<String> {
         .to_ascii_lowercase();
 
     // First try GdkPixbuf (handles SVG, PNG, XPM natively on Linux!)
-    if let Ok(pixbuf) = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 128, 128, true) {
+    if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file_at_scale(path, 128, 128, true) {
         if let Ok(png_buf) = pixbuf.save_to_bufferv("png", &[]) {
             return Some(BASE64_STD.encode(png_buf));
         }

@@ -475,3 +475,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=onekb/OpenUU&type=date" />
  </picture>
 </a>
+
+### HiLinka 原生 SDK（fork 接入）
+
+HiLinka fork 支持不依赖 GTK 的 Linux 进程内被控库：`cargo build --locked --release --manifest-path crates/openuu-linux/Cargo.toml --no-default-features --lib`。产物为 `libopenuu_linux.so`，仅使用宿主提供的私网授权，不启动公网发现或独立应用。Linux 被控需要可访问的 X11 或 Wayland 桌面及 GStreamer 运行插件（包含 H.264 编码器）。Windows 提供可挂载的视频和输入表面；`dotnet run --project apps/windows/HiLinkaSurfaceTests -c Release` 验证原生布局与生命周期。桌面权限及跨设备验收需要另行测试。

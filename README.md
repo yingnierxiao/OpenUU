@@ -475,3 +475,7 @@ Released under the [MIT License](./LICENSE).
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=onekb/OpenUU&type=date" />
  </picture>
 </a>
+
+### HiLinka native SDK (fork integration)
+
+The HiLinka fork can build an in-process Linux host without GTK: `cargo build --locked --release --manifest-path crates/openuu-linux/Cargo.toml --no-default-features --lib`. The output is `libopenuu_linux.so`; it uses the host-provided private mesh profile and does not start public discovery or a standalone application. Linux hosting requires an accessible X11 or Wayland desktop and GStreamer runtime plugins (including an H.264 encoder). Windows exposes an embeddable video/input surface; `dotnet run --project apps/windows/HiLinkaSurfaceTests -c Release` checks native viewport geometry and lifecycle. Real desktop permissions and cross-device acceptance must be tested separately.

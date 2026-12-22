@@ -193,6 +193,29 @@ impl CoreBridge {
         Ok(Arc::new(Self { rt, sink, rx }))
     }
 
+    /// 私网模式必须在任何发现或监听之前启用。
+    pub fn new_mesh(name: &str, directory: &Path) -> Result<Arc<Self>, String> {
+        let bridge = Self::new(Some(name), Some(directory))?;
+        if unsafe { openuu_core::ffi::openuu_mesh_enable(bridge.rt) } != 0 {
+            return Err("无法启用私网远控模式".into());
+        }
+        Ok(bridge)
+    }
+
+    pub fn mesh_identity(&self) -> Result<serde_json::Value, String> {
+        let raw = unsafe { take_ffi_string(openuu_core::ffi::openuu_mesh_identity_json(self.rt)) };
+        serde_json::from_str(&raw).map_err(|error| error.to_string())
+    }
+
+    pub fn configure_mesh(&self, profile: &str) -> Result<(), String> {
+        let json = CString::new(profile).map_err(|error| error.to_string())?;
+        let code = unsafe { openuu_core::ffi::openuu_mesh_configure(self.rt, json.as_ptr()) };
+        if code == 0 { Ok(()) } else { Err(format!("私网授权配置无效 ({code})")) }
+    }
+
+    /// 唤醒阻塞的事件读取，使采集协调器在销毁后能释放全部引用。
+    pub fn close_events(&self) { self.rx.close(); }
+
     pub fn receiver(&self) -> Receiver<BridgeEvent> {
         self.rx.clone()
     }
@@ -265,7 +288,7 @@ impl CoreBridge {
     /// Starts Host QUIC + Iroh listener. Pass `initial_pin` in `pin_hint` (empty to auto-generate).
     /// Returns `(bound_port, active_pin)`.
     pub fn start_host(&self, bind_port: u16, pin_hint: &str) -> Result<(u16, String), String> {
-        let mut pin_buf = [0u8; 32];
+        let mut pin_buf = [0u8; 129];
         let hint_bytes = pin_hint.trim().as_bytes();
         if !hint_bytes.is_empty() && hint_bytes.len() < pin_buf.len() {
             pin_buf[..hint_bytes.len()].copy_from_slice(hint_bytes);

@@ -7,16 +7,24 @@ edition = "2021"
 license = "MIT"
 description = "Native Linux (X11 & Wayland) Controller and Host application for OpenUU"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["desktop-ui"]
+desktop-ui = ["dep:gtk4", "dep:libadwaita", "dep:ksni"]
+
 [[bin]]
 name = "openuu"
 path = "src/main.rs"
+required-features = ["desktop-ui"]
 
 [dependencies]
 openuu-core = { path = "../openuu-core" }
 
 # GTK4 & Libadwaita native UI
-gtk4 = { version = "0.9", features = ["v4_12"] }
-libadwaita = { version = "0.7", features = ["v1_4"] }
+gtk4 = { version = "0.9", features = ["v4_12"], optional = true }
+libadwaita = { version = "0.7", features = ["v1_4"], optional = true }
 
 # GStreamer 1.0 media encode/decode/render
 gstreamer = "0.23"
@@ -44,7 +52,8 @@ libpulse-binding = "2.29"
 libpulse-simple-binding = "2.29"
 
 # System tray (StatusNotifierItem over D-Bus)
-ksni = "0.2"
+ksni = { version = "0.2", optional = true }
+gdk-pixbuf = "0.20"
 
 # Utilities & serialization
 async-channel = "2"

@@ -41,15 +41,7 @@ fn configure_wrapped_label(label: &gtk4::Label, max_width_chars: i32) {
     label.set_max_width_chars(max_width_chars);
 }
 
-/// Trait allowing `MainWindow` to control the local Host coordinator cleanly.
-pub trait HostUiController: Send + Sync {
-    fn active_pin(&self) -> String;
-    fn active_port(&self) -> u16;
-    fn is_running(&self) -> bool;
-    fn set_enabled(&self, enabled: bool) -> Result<(), String>;
-    fn regenerate_pin(&self, strong: bool) -> String;
-    fn set_stream_tuning(&self, target_fps: u32, dynamic_res: bool);
-}
+pub use crate::host::host_control::HostUiController;
 
 pub struct MainWindow {
     app: gtk4::Application,

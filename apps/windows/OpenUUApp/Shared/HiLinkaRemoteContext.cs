@@ -10,6 +10,7 @@ internal static class HiLinkaRemoteContext
     public static string? DeviceName { get; private set; }
     public static bool IdentityOnly { get; private set; }
     private static bool _embedded;
+    internal static bool Embedded => _embedded;
     public static bool Enabled => _embedded || ProfilePath != null || IdentityOnly;
 
     public static void InitializeEmbedded(string directory, string name)

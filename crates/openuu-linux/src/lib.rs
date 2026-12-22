@@ -1,4 +1,5 @@
 pub mod bridge;
+#[cfg(feature = "desktop-ui")]
 pub mod client;
 pub mod host;
 pub mod i18n;
@@ -6,7 +7,9 @@ pub mod keycode;
 pub mod logging;
 pub mod media;
 pub mod models;
+#[cfg(feature = "desktop-ui")]
 pub mod ui;
+pub mod native;
 
 #[cfg(test)]
 mod tests {

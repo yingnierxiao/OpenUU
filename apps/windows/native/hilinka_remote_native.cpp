@@ -12,6 +12,8 @@
 
 using CreateFn = void* (__cdecl*)(const char*, const char*);
 using ActionFn = char* (__cdecl*)(void*, const char*);
+using SurfaceFn = char* (__cdecl*)(void*, void*, const char*);
+static SurfaceFn managed_surface = nullptr;
 using LastErrorFn = char* (__cdecl*)();
 using DestroyFn = void (__cdecl*)(void*);
 static LastErrorFn managed_last_error = nullptr;
@@ -54,6 +56,7 @@ static void initialize_native() {
     const wchar_t* type = L"OpenUU.HiLinkaNative.HiLinkaNativeRuntime, OpenUU";
     if (load(assembly.c_str(), type, L"Create", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_create)) != 0 ||
         load(assembly.c_str(), type, L"Action", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_action)) != 0 ||
+        load(assembly.c_str(), type, L"Surface", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_surface)) != 0 ||
         load(assembly.c_str(), type, L"LastError", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_last_error)) != 0 ||
         load(assembly.c_str(), type, L"Destroy", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_destroy)) != 0) {
         managed_create = nullptr; initialize_error = "Cannot load HiLinka native managed entry points.";
@@ -83,4 +86,8 @@ extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_last_error() {
     auto* result = static_cast<char*>(CoTaskMemAlloc(message.size() + 1));
     if (result) memcpy(result, message.c_str(), message.size() + 1);
     return result;
+}
+
+extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_surface(void* handle, void* parent, const char* request) {
+    return managed_surface && handle ? managed_surface(handle,parent,request) : nullptr;
 }

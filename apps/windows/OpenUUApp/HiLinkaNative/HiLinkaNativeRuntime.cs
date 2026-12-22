@@ -72,6 +72,20 @@ public static class HiLinkaNativeRuntime
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static nint Surface(nint handle, nint parent, nint request) {
+        object response;
+        try {
+            var json = Marshal.PtrToStringUTF8(request) ?? throw new ArgumentException("Missing surface request.");
+            if (json.Length > 4096) throw new ArgumentException("Surface request too large.");
+            using var document = JsonDocument.Parse(json);
+            var value = document.RootElement.Clone();
+            var result = Ui.Value.Invoke(() => ((HiLinkaNativeSession)GCHandle.FromIntPtr(handle).Target!).Surface(parent,value));
+            response = new { ok = true, result };
+        } catch(Exception error) { response = new { ok = false, error = error.GetBaseException().Message }; }
+        return Marshal.StringToCoTaskMemUTF8(JsonSerializer.Serialize(response));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static void Destroy(nint handle)
     {
         if (handle == 0) return;

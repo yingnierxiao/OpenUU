@@ -3598,6 +3598,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "dirs",
+ "gdk-pixbuf",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",

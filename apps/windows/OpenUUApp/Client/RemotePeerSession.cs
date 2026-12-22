@@ -22,6 +22,23 @@ public enum RemoteSessionPhase
 public sealed class RemotePeerSession : ObservableBase, IDisposable
 {
     private long _hilinkaFrames;
+    internal object[] HiLinkaWindows => _proxyWindows.Select(item => (object)new { window_id = item.Key,
+        title = _knownWindows.TryGetValue(item.Key, out var window) ? window.Title : Alias }).ToArray();
+
+    internal object HiLinkaSurface(nint parent, System.Text.Json.JsonElement request) {
+        uint id = request.GetProperty("window_id").GetUInt32();
+        if (!_proxyWindows.TryGetValue(id, out var window)) throw new InvalidOperationException("远控画面已关闭。");
+        return window.HiLinkaSurface(parent, request);
+    }
+
+    internal void HiLinkaCloseWindow(uint id) {
+        if (!_proxyWindows.Remove(id, out var window)) throw new InvalidOperationException("远控画面已关闭。");
+        _locallyClosedWindows.Add(id);
+        VideoRouter.Suppress(id); VideoRouter.Unregister(id);
+        Bridge.StopRemoteSession(id); window.CloseProgrammatically();
+        OpenWindowCount = _proxyWindows.Count;
+    }
+
     public long HiLinkaFramesReceived => System.Threading.Interlocked.Read(ref _hilinkaFrames);
     public string Id { get; }
     public int SessionIndex { get; }

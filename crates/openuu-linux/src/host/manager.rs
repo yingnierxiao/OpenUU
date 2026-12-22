@@ -29,7 +29,7 @@ use crate::models::{
     RemoteAppWindowBrief, StreamNetworkTier, WindowTopologyItem, FULL_DESKTOP_BUNDLE_ID,
     FULL_DESKTOP_WINDOW_ID, LOCKED_ORIGINAL,
 };
-use crate::ui::main_window::HostUiController;
+use crate::host::host_control::HostUiController;
 
 struct X11StreamSlot {
     encoder: BgraVideoEncoder,
@@ -253,6 +253,17 @@ impl HostSessionCoordinator {
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Relaxed);
         let _ = self.set_enabled(false);
+        self.bridge.close_events();
+    }
+
+    /// 授权码由宿主提供；变更前停止旧监听，不沿用已失效会话。
+    pub fn set_access_code(&self, code: &str) -> Result<(), String> {
+        if !(6..=128).contains(&code.len()) { return Err("无效的会话授权".into()); }
+        if self.active_pin() != code {
+            self.set_enabled(false)?;
+            *self.active_pin.lock().map_err(|_| "授权状态已损坏")? = code.to_owned();
+        }
+        Ok(())
     }
 
     fn ensure_x11(&self) -> Option<Arc<X11HostBackend>> {

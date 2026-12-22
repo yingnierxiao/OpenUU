@@ -74,22 +74,39 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 break;
             case "disconnect": _state.DisconnectAllClientSessions(); break;
             case "input_text":
-                var sessionTarget = request.GetProperty("target").GetString();
-                var active = _state.HiLinkaSessions.FirstOrDefault(session => session.Target == sessionTarget && session.IsConnected)
-                    ?? throw new InvalidOperationException("没有有效的远控输入目标。");
+                var active = Selected(request);
                 var text = request.GetProperty("text").GetString() ?? "";
                 if (System.Text.Encoding.UTF8.GetByteCount(text) > 4096) throw new InvalidOperationException("输入文本过长。");
                 active.Bridge.SendTextCommit(request.GetProperty("window_id").GetUInt32(), text);
+                break;
+            case "close_window":
+                Selected(request).HiLinkaCloseWindow(request.GetProperty("window_id").GetUInt32());
+                break;
+            case "start_app":
+                var client = Selected(request);
+                var bundle = request.GetProperty("bundle_id").GetString();
+                var app = client.RemoteApps.FirstOrDefault(item => item.BundleId == bundle)
+                    ?? throw new InvalidOperationException("无效的远端应用。");
+                client.OpenApp(app);
                 break;
             case "status": break;
             default: throw new InvalidOperationException("不支持的原生远控操作。");
         }
         return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _state.IsHostRunning,
-            sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, connected = session.IsConnected,
+            sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, session_id = session.Id, name = session.Alias, connected = session.IsConnected, windows = session.HiLinkaWindows,
                 status = session.StatusMessage, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
                 apps = session.RemoteApps.Select(app => new { bundle_id = app.BundleId, name = app.Name,
                     windows = app.Windows.Select(window => new { window_id = window.WindowId, title = window.Title }) }) }).ToArray(), error = "" };
     }
+
+    private RemotePeerSession Selected(JsonElement request) {
+        string? target = request.GetProperty("target").GetString();
+        string? id = request.GetProperty("session_id").GetString();
+        return _state.HiLinkaSessions.FirstOrDefault(session => session.Target == target && session.Id == id && session.IsConnected)
+            ?? throw new InvalidOperationException("远控窗口授权已失效。");
+    }
+
+    internal object Surface(nint parent, JsonElement request) => Selected(request).HiLinkaSurface(parent,request);
 
     private void CheckAuthorization()
     {

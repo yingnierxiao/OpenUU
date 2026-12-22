@@ -34,6 +34,8 @@ public partial class ProxyWindow : Window
     private readonly Action<string>? _onDebugLog;
 
     private IntPtr _hwnd;
+    private OpenUU.HiLinkaNative.HiLinkaNativeSurface? _embeddedSurface;
+    private bool IsHiLinkaEmbedded => OpenUU.Shared.HiLinkaRemoteContext.Embedded;
     private HwndSource? _hwndSource;
     private uint _currentWindowId;
     private bool _hasAutoSized;
@@ -253,6 +255,8 @@ public partial class ProxyWindow : Window
         {
             RenderCapability.TierChanged -= _onRenderTierChanged;
             ReleaseAllTrackedKeys();
+            _embeddedSurface?.Dispose();
+            _embeddedSurface = null;
             if (_hwndSource != null)
             {
                 _hwndSource.RemoveHook(WndProc);
@@ -283,6 +287,25 @@ public partial class ProxyWindow : Window
         DragOver += OnWindowDragOver;
         DragLeave += OnWindowDragLeave;
         Drop += OnWindowDrop;
+    }
+
+    internal object HiLinkaSurface(nint parent, System.Text.Json.JsonElement request) {
+        if (!IsHiLinkaEmbedded) throw new InvalidOperationException("当前窗口不属于内嵌远控。");
+        string action = request.GetProperty("action").GetString() ?? "";
+        if (action is "attach" or "resize") {
+            if (_embeddedSurface == null) {
+                RootContainer.Children.Remove(InteractiveSurface);
+                _embeddedSurface = new OpenUU.HiLinkaNative.HiLinkaNativeSurface(InteractiveSurface);
+            }
+            var geometry = _embeddedSurface.Update(parent, request, RemoteLogicalSize);
+            _hwnd = _embeddedSurface.Handle;
+            return geometry;
+        }
+        ReleaseAllTrackedKeys();
+        if (action == "detach") { _embeddedSurface?.Detach(); _hwnd = IntPtr.Zero; }
+        else if (action == "focus") _embeddedSurface?.Focus(request.GetProperty("focused").GetBoolean());
+        else throw new InvalidOperationException("不支持的画面操作。");
+        return new { };
     }
 
     public void ShowHevcUnsupportedNotice()
@@ -694,6 +717,7 @@ public partial class ProxyWindow : Window
         bool sizeChanged = Math.Abs(RemoteLogicalSize.Width - logW) > 2.0 ||
                            Math.Abs(RemoteLogicalSize.Height - logH) > 2.0;
         RemoteLogicalSize = new System.Windows.Size(logW, logH);
+        if (IsHiLinkaEmbedded) { _embeddedSurface?.Fit(RemoteLogicalSize); return; }
 
         bool recentlyResizedByUser = _isUserBorderResizing || (Environment.TickCount64 - _lastUserResizeMs) < 750;
         if (!_hasAutoSized || (sizeChanged && !recentlyResizedByUser))
