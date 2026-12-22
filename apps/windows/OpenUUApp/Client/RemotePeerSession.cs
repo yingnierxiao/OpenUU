@@ -21,6 +21,8 @@ public enum RemoteSessionPhase
 /// </summary>
 public sealed class RemotePeerSession : ObservableBase, IDisposable
 {
+    private long _hilinkaFrames;
+    public long HiLinkaFramesReceived => System.Threading.Interlocked.Read(ref _hilinkaFrames);
     public string Id { get; }
     public int SessionIndex { get; }
     public OpenUUBridge Bridge { get; }
@@ -760,6 +762,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
         Bridge.OnVideoFrame = packet =>
         {
+            if (HiLinkaRemoteContext.Enabled) System.Threading.Interlocked.Increment(ref _hilinkaFrames);
             bool needsSync = VideoRouter.RouteAndEnqueue(packet);
             if (needsSync)
             {

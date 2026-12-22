@@ -27,6 +27,8 @@ enum RemoteSessionPhase: Equatable {
 /// monitor, and control MULTIPLE remote Macs side-by-side without window ID or Dock icon collisions!
 @MainActor
 final class RemotePeerSession: ObservableObject, Identifiable {
+    nonisolated let hilinkaVideoCounters = HiLinkaVideoCounters()
+    var hilinkaFramesReceived: UInt64 { hilinkaVideoCounters.snapshot() }
     let id: String
     let sessionIndex: Int
     let bridge: OpenUUBridge
@@ -427,7 +429,9 @@ final class RemotePeerSession: ObservableObject, Identifiable {
 
         let ipc = dockProxyManager.ipcServer
         let sid = self.id
+        let hilinkaCounters = HiLinkaRemoteContext.enabled ? hilinkaVideoCounters : nil
         bridge.onVideoFrame = { [weak self] packet in
+            hilinkaCounters?.receivedFrame()
             // Lock-only direct forwarding onto the child proxy's Unix socket (zero `@MainActor` hop at 60fps).
             if ipc.forwardVideoPacketFast(sessionID: sid, packet: packet) {
                 return

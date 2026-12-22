@@ -424,6 +424,12 @@ final class OpenUUBridge: @unchecked Sendable {
             fatalError("Failed to create OpenUURuntime")
         }
         self.runtime = rt
+        if HiLinkaRemoteContext.enabled {
+            guard openuu_mesh_enable(rt) == 0 else { fatalError("Failed to enable HiLinka private remote transport") }
+            if let url = HiLinkaRemoteContext.profileURL, let json = try? String(contentsOf: url, encoding: .utf8) {
+                _ = json.withCString { openuu_mesh_configure(rt, $0) }
+            }
+        }
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         _ = openuu_set_audio_callback(rt, openuuAudioTrampoline, ctx)
     }
@@ -432,6 +438,16 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = openuu_set_audio_callback(runtime, nil, nil)
         openuu_disconnect(runtime)
         openuu_runtime_destroy(runtime)
+    }
+
+    func configureMesh(_ json: String) -> Bool {
+        json.withCString { openuu_mesh_configure(runtime, $0) == 0 }
+    }
+
+    func meshIdentityJSON() -> String? {
+        guard let pointer = openuu_mesh_identity_json(runtime) else { return nil }
+        defer { openuu_free_string(pointer) }
+        return String(cString: pointer)
     }
 
     func startHost(port: UInt16 = 39481, preferredPIN: String? = nil) -> (boundPort: UInt16, pin: String)? {

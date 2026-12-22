@@ -33,7 +33,7 @@ impl MeshPeer {
         })
     }
 
-    pub(super) fn validate(&self, network: super::MeshNetwork) -> Result<()> {
+    pub(crate) fn validate(&self, network: super::MeshNetwork) -> Result<()> {
         let ttl = self.remaining()?;
         if !network.contains(self.ip.into())
             || self.device_id.trim().is_empty()

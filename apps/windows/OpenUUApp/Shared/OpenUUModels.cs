@@ -90,6 +90,7 @@ public static class StreamNetworkTierExtensions
     public static string RouteLabel(this StreamNetworkTier tier, string? transport, uint rtt = 0)
     {
         var label = transport switch {
+            "hilinka_mesh" => "HiLinka 内网",
             "tailscale_pending" => L10n.T("tail.pending"),
             "tailscale" => L10n.T(tier == StreamNetworkTier.WanDirect ? "tail.direct" : "tail.relay"),
             "iroh" when tier == StreamNetworkTier.WanDirect => L10n.T("tail.iroh"),

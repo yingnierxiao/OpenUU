@@ -37,6 +37,7 @@ public sealed unsafe class OpenUUBridge : IDisposable
 
     public OpenUUBridge(string? deviceName = null, string? configDir = null)
     {
+        configDir ??= HiLinkaRemoteContext.Enabled ? HiLinkaRemoteContext.ConfigDirectory : null;
         var name = string.IsNullOrWhiteSpace(deviceName) ? Environment.MachineName : deviceName.Trim();
         if (string.IsNullOrWhiteSpace(name))
             name = "OpenUU-PC";
@@ -67,7 +68,23 @@ public sealed unsafe class OpenUUBridge : IDisposable
             throw new InvalidOperationException("Failed to create OpenUURuntime (openuu_core.dll).");
         }
 
+        if (HiLinkaRemoteContext.Enabled)
+        {
+            if (OpenUUNativeMethods.openuu_mesh_enable(_runtime) != 0) throw new InvalidOperationException("Cannot enable HiLinka private remote transport.");
+            if (HiLinkaRemoteContext.ProfilePath is { } profile && System.IO.File.Exists(profile))
+                ConfigureMesh(System.IO.File.ReadAllText(profile));
+        }
         OpenUUNativeMethods.openuu_set_audio_callback(_runtime, StaticAudioCb, GCHandle.ToIntPtr(_selfHandle));
+    }
+
+    public bool ConfigureMesh(string json) => !_disposed && _runtime != IntPtr.Zero && OpenUUNativeMethods.openuu_mesh_configure(_runtime, json) == 0;
+
+    public string? MeshIdentityJson()
+    {
+        var pointer = OpenUUNativeMethods.openuu_mesh_identity_json(_runtime);
+        if (pointer == IntPtr.Zero) return null;
+        try { return Marshal.PtrToStringUTF8(pointer); }
+        finally { OpenUUNativeMethods.openuu_free_string(pointer); }
     }
 
     public static void SetGlobalAppDirs(string? configDir, string? cacheDir)

@@ -83,6 +83,8 @@ pub enum LinkTransport {
     Tailscale,
     TailscalePending,
     TailscaleSystem,
+    #[serde(rename = "hilinka_mesh")]
+    HiLinkaMesh,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

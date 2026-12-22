@@ -21,6 +21,7 @@ struct SessionLink: Codable, Equatable, Sendable {
     }
 
     var label: String {
+        if transport == "hilinka_mesh" { return "HiLinka 内网" }
         if isPending { return L10n.t("tier.ts_pending") }
         switch tier {
         case .lan:

@@ -6,6 +6,13 @@ internal static unsafe class OpenUUNativeMethods
 {
     private const string CoreDll = "openuu_core";
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_mesh_enable(IntPtr runtime);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr openuu_mesh_identity_json(IntPtr runtime);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_mesh_configure(IntPtr runtime, [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_set_tailscale_json([MarshalAs(UnmanagedType.LPUTF8Str)] string routes);
 
     private const string MediaDll = "openuu_win_media";

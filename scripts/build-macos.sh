@@ -17,6 +17,8 @@ fi
 echo "==> 1/3 Building openuu-core (Rust release staticlib)..."
 MACOS_ARCH="${MACOS_ARCH:-all}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+# 部分 C 依赖只追踪 CFLAGS；显式传入最低系统版本，避免沿用新 SDK 默认值的缓存对象。
+export CFLAGS="${CFLAGS:-} -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
 
 mkdir -p "$ROOT_DIR/target/release"
 unset OPENUU_TSNET_TRIPLE

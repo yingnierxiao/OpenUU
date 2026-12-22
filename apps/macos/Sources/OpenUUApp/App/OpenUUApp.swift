@@ -127,7 +127,7 @@ final class AppState: ObservableObject {
     private var isSyncingHostPinFromCore: Bool = false
     @Published var hostPIN: String = UserDefaults.standard.string(forKey: PrefKey.hostPIN) ?? String(format: "%06d", Int.random(in: 0...999999)) {
         didSet {
-            UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN)
+            if !HiLinkaRemoteContext.enabled { UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN) }
             if !isSyncingHostPinFromCore && hostPIN != oldValue {
                 hostBridge.revokeAllInboundTrust()
                 refreshIdentitySnapshot(syncWanFields: false)
@@ -488,7 +488,7 @@ final class AppState: ObservableObject {
     }
 
     init() {
-        UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN)
+        if !HiLinkaRemoteContext.enabled { UserDefaults.standard.set(hostPIN, forKey: PrefKey.hostPIN) }
         UserDefaults.standard.removeObject(forKey: PrefKey.clientPIN)
 
         OpenUULogger.shared.onEntryAppended = { [weak self] entry in
@@ -1143,6 +1143,12 @@ final class AppState: ObservableObject {
         }
         connectDevice(device, autoOpenDesktop: false)
         sessions[device.id]?.openRemoteTerminal()
+    }
+
+    func connectHiLinkaDevice(target: String, name: String, port: UInt16, code: String) {
+        let device = ManagedRemoteDevice(id: "ephemeral:hilinka:\(target)", alias: name, target: target, port: port,
+            savedPassword: "", groupTag: "HiLinka", isFavorite: false, remoteDeviceID: "", deviceCode: "", notes: "", lastConnectedMs: 0)
+        performConnectDevice(device, password: code, autoOpenDesktop: true, savePassword: false)
     }
 
     func connectDevice(_ device: ManagedRemoteDevice, autoOpenDesktop: Bool = false) {
@@ -2031,8 +2037,10 @@ final class AppState: ObservableObject {
         } else {
             probeBridge.setBackgroundIdle(true)
         }
-        updater.startScheduledChecks()
-        communityFeed.startScheduledRefresh()
+        if !HiLinkaRemoteContext.enabled {
+            updater.startScheduledChecks()
+            communityFeed.startScheduledRefresh()
+        }
 
         if autoStartHostOnLaunch && !isHostRunning {
             Task { @MainActor [weak self] in
@@ -2955,6 +2963,7 @@ enum OpenUUApplicationRunner {
 final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState()
     private var languageObserver: NSObjectProtocol?
+    private var hilinkaCoordinator: HiLinkaRemoteCoordinator?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         LaunchOriginDetector.captureCurrentAppleEventIfLoginLaunch()
@@ -2988,11 +2997,14 @@ final class OpenUUAppDelegate: NSObject, NSApplicationDelegate {
         MainPanelCoordinator.shared.configure(state: state)
         MenuBarAndDockCoordinator.shared.configure(state: state)
         state.startBackgroundServicesIfNeeded()
+        if let profile = HiLinkaRemoteContext.profileURL {
+            hilinkaCoordinator = HiLinkaRemoteCoordinator(state: state, profileURL: profile)
+        }
 
         let startSilently = LaunchOriginDetector.shouldStartSilentlyInBackground(
             prefs: state.backgroundPresencePrefs
         )
-        if startSilently {
+        if startSilently || HiLinkaRemoteContext.enabled {
             OpenUULogger.shared.info("STARTUP", "Silent login/background launch in menu bar mode (Dock hidden, no main window)")
             MenuBarAndDockCoordinator.shared.reconcileActivationPolicy()
         } else {

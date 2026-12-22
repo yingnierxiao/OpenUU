@@ -56,6 +56,11 @@ impl MeshHost {
         })
     }
 
+    pub fn close(&self) {
+        self.grants.send_replace(Arc::new(HashMap::new()));
+        self.endpoint.close(0u32.into(), b"mesh host stopped");
+    }
+
     pub fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.endpoint.local_addr()?)
     }

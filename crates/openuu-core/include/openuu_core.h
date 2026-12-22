@@ -60,6 +60,13 @@ OpenUURuntime *openuu_runtime_create_with_dir(const char *device_name, const cha
 
 void openuu_runtime_destroy(OpenUURuntime *rt);
 
+/// Enable an existing native bridge as a private mesh runtime before any networking.
+int32_t openuu_mesh_enable(OpenUURuntime *rt);
+/// Public pairing identity only; caller frees using openuu_free_string.
+char *openuu_mesh_identity_json(OpenUURuntime *rt);
+/// Refresh short-lived, explicitly paired private endpoints; invalid updates revoke sessions.
+int32_t openuu_mesh_configure(OpenUURuntime *rt, const char *json);
+
 /// Start Host QUIC server + mDNS advertisement.
 /// Returns the bound UDP port (>0) on success, or 0 on failure.
 /// Writes the 6-digit pairing PIN into `out_pin_buf` (must be >= 7 bytes).

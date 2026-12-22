@@ -156,8 +156,10 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             _state.StartDiscovery();
+            if (!HiLinkaRemoteContext.Enabled) {
             _state.Updater.StartScheduledChecks();
             _state.CommunityFeed.StartScheduledRefresh();
+            }
             SyncAllFromState();
             RefreshLogsBox();
         };

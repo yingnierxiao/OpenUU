@@ -1,3 +1,8 @@
+mod mesh;
+mod mesh_profile;
+mod mesh_peer_record;
+mod mesh_state;
+
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
@@ -504,6 +509,7 @@ struct SessionSlot {
     current: Mutex<Option<Arc<PeerSession>>>,
     // Always access while holding current, including during replacement.
     iroh: Mutex<Option<ActiveIroh>>,
+    mesh: Mutex<Option<Arc<crate::mesh::MeshLease>>>,
     lifecycle: Mutex<()>,
 }
 
@@ -537,11 +543,13 @@ impl SessionSlot {
             session.close();
         }
         current.take();
+        self.mesh.lock().unwrap().take();
         true
     }
 }
 
 pub struct OpenUURuntime {
+    mesh: Arc<mesh_state::MeshState>,
     tokio_rt: &'static Runtime,
     identity: Arc<Mutex<DeviceIdentity>>,
     discovery: Arc<Mutex<Option<DiscoveryService>>>,
@@ -813,6 +821,7 @@ fn apply_background_idle_with_grace(rt: &OpenUURuntime, is_idle: bool, grace: Du
 }
 
 fn spawn_shared_iroh_prewarm(rt: &OpenUURuntime) {
+    if rt.mesh.enabled() { return; }
     if rt.shared_iroh.background_idle.load(Ordering::SeqCst)
         || rt.shared_iroh.has_live_endpoint()
         || rt.shared_iroh.host_leases.load(Ordering::SeqCst) > 0
@@ -1550,6 +1559,22 @@ fn is_current_session<T>(slot: &Mutex<Option<Arc<T>>>, expected: &std::sync::Wea
 /// then spawns control/video/audio forwarders and periodic link-quality observers.
 fn attach_session_callbacks(
     session: Arc<PeerSession>,
+    channels: IncomingChannels,
+    active_session: Arc<SessionSlot>,
+    audio_cb_slot: AudioCbSlot,
+    on_control: Option<OpenUUControlCallback>,
+    on_video: Option<OpenUUVideoCallback>,
+    on_status: Option<OpenUUStatusCallback>,
+    ctx: SendPtr,
+    connected_msg: &str,
+    disconnect_msg: &'static str,
+    iroh: Option<IrohSession>,
+) {
+    attach_session_callbacks_with_mesh(session, channels, active_session, audio_cb_slot, on_control, on_video, on_status, ctx, connected_msg, disconnect_msg, iroh, None);
+}
+
+fn attach_session_callbacks_with_mesh(
+    session: Arc<PeerSession>,
     mut channels: IncomingChannels,
     active_session: Arc<SessionSlot>,
     audio_cb_slot: AudioCbSlot,
@@ -1560,6 +1585,7 @@ fn attach_session_callbacks(
     connected_msg: &str,
     disconnect_msg: &'static str,
     iroh: Option<IrohSession>,
+    mesh_lease: Option<Arc<crate::mesh::MeshLease>>,
 ) {
     // The host advances its capture generation synchronously in on_status.
     // Do not let a retiring encoder write into the newly published session.
@@ -1579,6 +1605,7 @@ fn attach_session_callbacks(
         if let Some(prev) = guard.replace(Arc::clone(&session)) {
             prev.close();
         }
+        *active_session.mesh.lock().unwrap() = mesh_lease;
         *active_session.iroh.lock().unwrap() = iroh.map(|lease| ActiveIroh {
             _lease: lease,
             relay_only: relay_only.clone(),
@@ -1882,6 +1909,7 @@ pub unsafe extern "C" fn openuu_runtime_create(device_name: *const c_char) -> *m
             return std::ptr::null_mut();
         };
         let rt = Box::new(OpenUURuntime {
+            mesh: Arc::new(mesh_state::MeshState::default()),
             tokio_rt,
             identity,
             discovery,
@@ -1942,6 +1970,7 @@ pub unsafe extern "C" fn openuu_runtime_create_with_dir(
             return std::ptr::null_mut();
         };
         let rt = Box::new(OpenUURuntime {
+            mesh: Arc::new(mesh_state::MeshState::default()),
             tokio_rt,
             identity,
             discovery,
@@ -1972,6 +2001,7 @@ pub unsafe extern "C" fn openuu_runtime_create_with_dir(
 pub unsafe extern "C" fn openuu_runtime_destroy(rt: *mut OpenUURuntime) {
     if !rt.is_null() {
         let boxed = Box::from_raw(rt);
+        boxed.mesh.stop();
         boxed.cancel_in_flight_connect();
         boxed.cancel_in_flight_diag();
         boxed.host_running.store(false, Ordering::SeqCst);
@@ -2055,6 +2085,7 @@ pub unsafe extern "C" fn openuu_set_wan_config_json(
         return -1;
     }
     let rt = &*rt;
+        if rt.mesh.enabled() { return -20; }
     let Ok(json_str) = CStr::from_ptr(wan_json).to_str() else {
         return -2;
     };
@@ -2430,6 +2461,7 @@ pub unsafe extern "C" fn openuu_start_host(
         *out_pin_buf.add(bytes.len()) = 0;
     }
 
+    if rt.mesh.enabled() { return mesh::start_host(rt, bind_port, pin, on_control, on_video, on_status, user_ctx); }
     let id_snap = rt.snapshot_identity();
     let bind_addr: SocketAddr = format!("0.0.0.0:{bind_port}").parse().unwrap();
     let endpoint = match rt
@@ -3048,6 +3080,7 @@ pub unsafe extern "C" fn openuu_start_discovery(rt: *mut OpenUURuntime) -> i32 {
             return -1;
         }
         let rt = &*rt;
+        if rt.mesh.enabled() { return 0; }
         rt.shared_iroh
             .background_idle
             .store(false, Ordering::SeqCst);
@@ -3161,6 +3194,10 @@ unsafe fn openuu_connect_client_inner(
     }
 
     let rt_ref = &*rt;
+    if rt_ref.mesh.enabled() {
+        let Ok(code) = CStr::from_ptr(pin).to_str() else { return -4; };
+        return mesh::connect(rt_ref, trimmed, port, code, on_control, on_video, on_status, user_ctx);
+    }
     let Ok(pin_str) = CStr::from_ptr(pin).to_str() else {
         return -4;
     };
@@ -3423,6 +3460,7 @@ unsafe fn openuu_connect_smart_inner(
     if raw_target.is_empty() {
         return -4;
     }
+    if rt_ref.mesh.enabled() { return mesh::connect(rt_ref, &raw_target, default_port, pin_str, on_control, on_video, on_status, user_ctx); }
     let pin_owned = pin_str.trim().to_string();
     let no_trust = rt_ref.client_no_trust.load(Ordering::SeqCst);
     let fallback_port = if default_port == 0 { 39481 } else { default_port };
@@ -5495,6 +5533,7 @@ pub unsafe extern "C" fn openuu_stop_host(rt: *mut OpenUURuntime) {
         return;
     }
     let rt = &*rt;
+    rt.mesh.stop();
     rt.host_running.store(false, Ordering::SeqCst);
     rt.active_session.disconnect(None);
     rt.stop_host_wan_signal_and_release_lease();

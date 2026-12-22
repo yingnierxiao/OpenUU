@@ -5,11 +5,13 @@
 
 mod connection;
 mod host;
+mod lease;
 mod network;
 mod peer;
 
 pub use connection::MeshConnection;
 pub use host::MeshHost;
+pub use lease::MeshLease;
 pub use network::MeshNetwork;
 pub use peer::MeshPeer;
 

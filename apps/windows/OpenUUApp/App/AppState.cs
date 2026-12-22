@@ -58,6 +58,7 @@ public sealed class AppState : ObservableBase, IDisposable
 {
     public const string DefaultRelayToken = "openuu-public-relay-fair-use";
 
+    public IEnumerable<RemotePeerSession> HiLinkaSessions => _sessions.Values;
     public OpenUUBridge HostBridge { get; }
     public OpenUUBridge ProbeBridge { get; }
     public OpenUUBridge DiagBridge { get; }
@@ -164,8 +165,7 @@ public sealed class AppState : ObservableBase, IDisposable
         {
             if (SetField(ref _hostPin, value))
             {
-                _prefs.HostPin = value;
-                SavePrefs();
+                if (!HiLinkaRemoteContext.Enabled) { _prefs.HostPin = value; SavePrefs(); }
                 if (!_suppressServicePush)
                 {
                     _lastLocalPinEditTickMs = Environment.TickCount64;

@@ -20,6 +20,7 @@ public partial class OpenUUApplication : System.Windows.Application
     private const string TakeoverExitEventName = @"Local\OpenUU.TakeoverExit.v1";
 
     private AppState? _state;
+    private HiLinkaRemoteCoordinator? _hilinkaCoordinator;
     private MainWindow? _mainWindow;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private EventWaitHandle? _activateEvent;
@@ -46,7 +47,7 @@ public partial class OpenUUApplication : System.Windows.Application
         };
 
         string[] args = e.Args;
-        string? configDir = ParseFlag(args, "--config-dir");
+        string? configDir = HiLinkaRemoteContext.ConfigDirectory ?? ParseFlag(args, "--config-dir");
         string? logDir = ParseFlag(args, "--log-dir");
         bool isE2E = args.Any(a => a.StartsWith("--e2e-", StringComparison.OrdinalIgnoreCase));
         bool autoStartHost = HasFlag(args, "--autostart-host");
@@ -84,7 +85,8 @@ public partial class OpenUUApplication : System.Windows.Application
             SetupSystemTrayIcon();
             _state.PropertyChanged += OnAppStatePropertyChanged;
             L10n.LanguageChanged += OnAppLanguageChanged;
-            _mainWindow.Show();
+            if (!HiLinkaRemoteContext.Enabled) _mainWindow.Show();
+            if (HiLinkaRemoteContext.ProfilePath is { } profile) _hilinkaCoordinator = new HiLinkaRemoteCoordinator(_state, profile);
         }
         catch (Exception ex)
         {
@@ -116,7 +118,7 @@ public partial class OpenUUApplication : System.Windows.Application
             exArgs.Handled = true;
         };
 
-        if (!isE2E && (autoStartHost || _state.AutoStartHostOnLaunch))
+        if (!isE2E && !HiLinkaRemoteContext.Enabled && (autoStartHost || _state.AutoStartHostOnLaunch))
         {
             bool fromAdminRelaunch = autoStartHost;
             Dispatcher.BeginInvoke(async () =>

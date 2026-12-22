@@ -19,6 +19,9 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        OpenUU.Shared.HiLinkaRemoteContext.Prepare(args);
+        if (OpenUU.Shared.HiLinkaRemoteContext.PrintIdentityIfRequested()) return 0;
+
         if (HasFlag(args, "--service"))
             return OpenUUWindowsService.RunServiceDispatcher();
 

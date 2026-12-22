@@ -20,7 +20,7 @@ Run the isolated regression:
 cargo test --locked -p openuu-core --lib mesh::tests
 ```
 
-The tests use real QUIC sockets on loopback and include a 256 KiB synthetic video payload; they do not measure screen quality, hardware codecs or physical NAT traversal. Loopback network construction is only compiled in unit tests. Android integration must account for application UID exclusions from the existing VPN. This release has no HiLinka native UI entry point yet.
+The tests use real QUIC sockets on loopback and include a 256 KiB synthetic video payload; they do not measure screen quality, hardware codecs or physical NAT traversal. Loopback network construction is only compiled in unit tests. Android integration must account for application UID exclusions from the existing VPN. The macOS and Windows components accept `--hilinka-profile` and `--hilinka-config-dir`. HiLinka renews the private profile, supplies explicit pairing grants and sends short-lived commands through that user-private directory. `--hilinka-identity` exports public pairing fields without starting a window. Native video and input keep the existing hardware/media pipeline; they do not pass through JSON. Incoming control requires `allow_control: true` independently of an outgoing pairing.
 
 ## 简体中文
 
@@ -36,4 +36,4 @@ The tests use real QUIC sockets on loopback and include a 256 KiB synthetic vide
 
 P2P/中继状态应取自宿主 mesh。内层 QUIC 连接并不能证明外层 mesh 是直连。
 
-上面的测试命令使用真实回环 QUIC socket 和 256 KiB 合成视频数据，不衡量画面质量、硬件编解码或真实 NAT 打洞。允许回环网段的构造只在单元测试编译。Android 接入须处理现有 VPN 对应用自身 UID 的排除。当前尚无 HiLinka 原生界面入口。
+上面的测试命令使用真实回环 QUIC socket 和 256 KiB 合成视频数据，不衡量画面质量、硬件编解码或真实 NAT 打洞。允许回环网段的构造只在单元测试编译。Android 接入须处理现有 VPN 对应用自身 UID 的排除。macOS、Windows 组件已支持 `--hilinka-profile` 和 `--hilinka-config-dir`，HiLinka 持续更新短期配置并通过用户私有目录发送命令；`--hilinka-identity` 仅输出公开配对信息。画面和输入继续使用现有原生媒体管线，不经过 JSON。入站控制必须单独设置 `allow_control: true`，不能因建立了出站配对而自动获准。

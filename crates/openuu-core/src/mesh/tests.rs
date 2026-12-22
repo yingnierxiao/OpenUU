@@ -441,3 +441,48 @@ async fn client_authorization_expiry_closes_the_session() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn native_callbacks_must_retain_the_lease_guard_after_taking_channels() {
+    let host_id = DeviceIdentity::ephemeral("host").unwrap();
+    let client_id = DeviceIdentity::ephemeral("client").unwrap();
+    let target = peer(&host_id);
+    let host = host(host_id, vec![peer(&client_id)]);
+    let (accepted, connected) = tokio::join!(
+        host.accept(),
+        connect_mesh(
+            &client_id,
+            MeshNetwork::loopback(),
+            &target,
+            host.local_addr().unwrap().port(),
+            "mesh-test-code"
+        )
+    );
+    let accepted = accepted.unwrap();
+    let (session, _channels, guard) = accepted.into_parts();
+    let mut connected = connected.unwrap();
+    let input = pb::ControlEnvelope {
+        seq: 2,
+        payload: Some(pb::control_envelope::Payload::TextCommit(
+            pb::TextCommitEvent {
+                window_id: 7,
+                text: "原生回调生命周期".into(),
+            },
+        )),
+    };
+    session.send_control(&input).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), connected.channels.control_rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        input
+    );
+    drop(guard);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), connected.channels.control_rx.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

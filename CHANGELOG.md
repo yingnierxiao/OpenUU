@@ -8,12 +8,14 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
+- Add macOS/Windows native profile and command integration, C ABI mesh bridges, native callback lease ownership and explicit inbound pairing permissions. Media stays on the native transport/rendering path.
 - Add `openuu-core::mesh` Rust APIs for an explicit private IPv4 listener and certificate-pinned client, reusing the host application's existing mesh instead of starting public discovery or relay services.
 - Require a short-lived device/public-key/IP authorization and access code. Revoking or expiring a grant closes existing sessions. File and terminal access are disabled on this path.
 - Add real loopback QUIC regressions for input and large video transport, rejected identities/passwords/certificates, file policy, revocation and expiry. Native UI integration and physical-device acceptance remain separate work.
 
 ### 简体中文
 
+- 新增 macOS/Windows 原生配置及命令接入、C ABI 私网桥、原生回调授权生命周期和独立的入站配对权限，画面保持原生传输与渲染。
 - 新增 `openuu-core::mesh` Rust 接口，显式绑定私网 IPv4，客户端固定校验证书，复用宿主现有 mesh，不启动公网发现或中继。
 - 强制校验短期设备、公钥、IP 授权和访问码；撤销或到期会关闭已有会话。这条路径默认关闭文件和终端权限。
 - 新增真实回环 QUIC 回归，覆盖输入与大视频帧、身份/密码/证书拒绝、文件策略、撤销和到期。原生界面接入与真实设备验收仍需单独完成。

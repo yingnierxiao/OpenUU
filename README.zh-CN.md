@@ -4,7 +4,7 @@
 
 <h1 align="center">OpenUU</h1>
 
-> **HiLinka fork 开发说明：** `openuu-core::mesh` 新增限定私网的 Rust 会话接口，校验证书和设备身份，支持短期授权及即时撤销。宿主负责 mesh 路由和已授权设备身份绑定。这条接口不启动公网发现或中继，默认关闭文件和终端访问；原生桌面及手机界面尚未接入。详见[集成约定](docs/hilinka-mesh.md)。
+> **HiLinka fork 开发说明：** `openuu-core::mesh` 新增限定私网的 Rust 会话接口，校验证书和设备身份，支持短期授权及即时撤销。宿主负责 mesh 路由和已授权设备身份绑定。这条接口不启动公网发现或中继，默认关闭文件和终端访问；现已补充 macOS、Windows 原生桥和配置接入，由 HiLinka 管理配对与启动命令；手机端尚未接入。详见[集成约定](docs/hilinka-mesh.md)。
 
 <p align="center">
   <a href="./README.md">English</a> · <b>简体中文</b> · <a href="https://openuu.1kb.ren">官网</a>

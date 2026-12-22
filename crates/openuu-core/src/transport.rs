@@ -706,6 +706,7 @@ pub fn cancel_file_transfer(transfer_id: &str) {
 /// A live multiplexed QUIC session (used symmetrically by both Host and Client over LAN Quinn or WAN Iroh),
 /// with optional transparent WebRTC P2P data-plane upgrade (`str0m`) for browser clients.
 pub struct PeerSession {
+    mesh_path: std::sync::atomic::AtomicU8,
     #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     system_tail: bool,
     pub(crate) switching_capture: std::sync::atomic::AtomicBool,
@@ -732,7 +733,21 @@ impl PeerSession {
         &self.peer_name
     }
 
+    /// 外层路径由宿主报告，不能把私网 QUIC 误判为同一物理局域网。
+    pub fn set_mesh_path(&self, path: &str) {
+        let code = match path { "direct_udp" | "direct_tcp" => 2, _ => 1 };
+        self.mesh_path.store(code, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn link_telemetry(&self) -> LinkTelemetry {
+        let mesh_path = self.mesh_path.load(std::sync::atomic::Ordering::Acquire);
+        if mesh_path != 0 {
+            let mut link = self.backend.link_telemetry();
+            link.link_transport = LinkTransport::HiLinkaMesh;
+            link.mode = if mesh_path == 2 { LinkMode::WanDirect } else { LinkMode::WanRelay };
+            link.physical_lan = false;
+            return link;
+        }
         if let Ok(guard) = self.webrtc_bridge.read() {
             if let Some(handle) = guard.as_ref().filter(|h| h.is_media_ready()) {
                 if let Some(tel) = handle.link_telemetry() {
@@ -2989,6 +3004,7 @@ fn spawn_session_loops(
     });
 
     let session = Arc::new(PeerSession {
+        mesh_path: std::sync::atomic::AtomicU8::new(0),
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         system_tail: matches!(&backend, SessionBackend::Quinn(conn)
             if crate::tailscale::mobile::enabled()
