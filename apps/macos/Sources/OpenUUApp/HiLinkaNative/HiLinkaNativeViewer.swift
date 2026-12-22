@@ -114,7 +114,7 @@ final class HiLinkaNativeViewer {
         if localClose { bridge.stopRemoteSession(windowID: id) }
     }
 
-    func surface(windowID: UInt32, parent: NSView?, command: [String: Any]) throws {
+    func surface(windowID: UInt32, parent: NSView?, command: [String: Any]) throws -> [String: Any] {
         guard connected, !stopped, !closed.contains(windowID), let size = sizes[windowID] else { throw failure("远控窗口已关闭") }
         switch command["action"] as? String {
         case "attach":
@@ -132,6 +132,7 @@ final class HiLinkaNativeViewer {
         case "detach": surfaces[windowID]?.detach()
         default: throw failure("不支持的画面操作")
         }
+        return surfaces[windowID]?.geometryDiagnostics ?? [:]
     }
 
     private func syncWindow(_ packet: EncodedVideoPacket) {

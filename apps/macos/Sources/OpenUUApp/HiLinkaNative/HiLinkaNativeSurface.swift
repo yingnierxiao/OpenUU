@@ -50,6 +50,18 @@ final class HiLinkaNativeSurface: NSView {
         layoutSubtreeIfNeeded()
     }
 
+    /// 仅记录几何信息，定位真实宿主与网页视口差异，不包含画面或身份数据。
+    var geometryDiagnostics: [String: Any] {
+        func rect(_ value: NSRect) -> [Double] { [value.minX,value.minY,value.width,value.height] }
+        return ["surface_frame":rect(frame),"surface_in_window":rect(convert(bounds,to:nil)),
+                "parent_class":superview.map { String(describing:type(of:$0)) } ?? "",
+                "parent_bounds":rect(superview?.bounds ?? .zero),"parent_frame":rect(superview?.frame ?? .zero),
+                "parent_flipped":superview?.isFlipped ?? false,
+                "parent_safe_top":superview?.safeAreaInsets.top ?? 0,
+                "window_content_bounds":rect(window?.contentView?.bounds ?? .zero),
+                "window_layout_rect":rect(window?.contentLayoutRect ?? .zero)]
+    }
+
     func syncSize(width: UInt16, height: UInt16) {
         remoteSize = CGSize(width: max(1, Int(width) / 2), height: max(1, Int(height) / 2))
         input.remoteLogicalSize = remoteSize

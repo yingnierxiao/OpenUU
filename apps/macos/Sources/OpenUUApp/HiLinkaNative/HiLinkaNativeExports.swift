@@ -64,8 +64,9 @@ public func hilinkaDesktopSurface(_ handle: UnsafeMutableRawPointer?, _ parent: 
         guard data.count <= 16384, let command = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return strdup("{\"ok\":false,\"error\":\"Invalid surface request\"}") }
         let session = Unmanaged<HiLinkaNativeDesktopSession>.fromOpaque(handle).takeUnretainedValue()
         let view = parent.map { Unmanaged<NSView>.fromOpaque($0).takeUnretainedValue() }
-        try session.surface(parent: view, command: command)
-        return strdup("{\"ok\":true,\"result\":{}}")
+        let geometry = try session.surface(parent: view, command: command)
+        let responseData = try JSONSerialization.data(withJSONObject:["ok":true,"result":geometry])
+        return String(data:responseData,encoding:.utf8).flatMap { strdup($0) }
     } catch {
         let result: [String: Any] = ["ok": false, "error": error.localizedDescription]
         guard let data = try? JSONSerialization.data(withJSONObject: result), let json = String(data: data, encoding: .utf8) else { return nil }

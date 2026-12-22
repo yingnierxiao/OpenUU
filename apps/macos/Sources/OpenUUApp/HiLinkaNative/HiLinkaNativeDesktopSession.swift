@@ -113,10 +113,10 @@ final class HiLinkaNativeDesktopSession {
         return viewer
     }
 
-    func surface(parent: NSView?, command: [String: Any]) throws {
+    func surface(parent: NSView?, command: [String: Any]) throws -> [String: Any] {
         guard leaseExpiresAt > Date().timeIntervalSince1970,
               let viewer = selectedViewer(command), let id = command["window_id"] as? UInt32 else { throw failure("画面授权已失效") }
-        try viewer.surface(windowID: id, parent: parent, command: command)
+        return try viewer.surface(windowID: id, parent: parent, command: command)
     }
 
     private func receive(_ event: ControlEventMessage) {
