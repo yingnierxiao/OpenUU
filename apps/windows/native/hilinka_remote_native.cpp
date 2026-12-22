@@ -1,4 +1,6 @@
 #include <windows.h>
+#include <cstring>
+#include <exception>
 #include <objbase.h>
 #include <filesystem>
 #include <mutex>
@@ -10,7 +12,10 @@
 
 using CreateFn = void* (__cdecl*)(const char*, const char*);
 using ActionFn = char* (__cdecl*)(void*, const char*);
+using LastErrorFn = char* (__cdecl*)();
 using DestroyFn = void (__cdecl*)(void*);
+static LastErrorFn managed_last_error = nullptr;
+static thread_local std::string native_error;
 static CreateFn managed_create = nullptr;
 static ActionFn managed_action = nullptr;
 static DestroyFn managed_destroy = nullptr;
@@ -49,17 +54,33 @@ static void initialize_native() {
     const wchar_t* type = L"OpenUU.HiLinkaNative.HiLinkaNativeRuntime, OpenUU";
     if (load(assembly.c_str(), type, L"Create", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_create)) != 0 ||
         load(assembly.c_str(), type, L"Action", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_action)) != 0 ||
+        load(assembly.c_str(), type, L"LastError", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_last_error)) != 0 ||
         load(assembly.c_str(), type, L"Destroy", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_destroy)) != 0) {
         managed_create = nullptr; initialize_error = "Cannot load HiLinka native managed entry points.";
     }
 }
 
 extern "C" __declspec(dllexport) void* __cdecl hilinka_desktop_create(const char* directory, const char* name) {
-    try { std::call_once(initialize_once, initialize_native); return managed_create ? managed_create(directory, name) : nullptr; }
-    catch (...) { return nullptr; }
+    native_error.clear();
+    try {
+        std::call_once(initialize_once, initialize_native);
+        if (!managed_create) { native_error = initialize_error; return nullptr; }
+        if (!directory || !name) { native_error = "Missing private directory or device name."; return nullptr; }
+        return managed_create(directory, name);
+    } catch (const std::exception& error) { native_error = error.what(); return nullptr; }
+      catch (...) { native_error = "Native initialization raised an unknown exception."; return nullptr; }
 }
 extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_action(void* handle, const char* request) {
     return managed_action && handle ? managed_action(handle, request) : nullptr;
 }
 extern "C" __declspec(dllexport) void __cdecl hilinka_desktop_free_string(char* pointer) { CoTaskMemFree(pointer); }
 extern "C" __declspec(dllexport) void __cdecl hilinka_desktop_destroy(void* handle) { if (managed_destroy && handle) managed_destroy(handle); }
+
+// 返回拥有独立内存的诊断字符串，统一由 hilinka_desktop_free_string 释放。
+extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_last_error() {
+    if (native_error.empty() && managed_last_error) return managed_last_error();
+    const auto& message = native_error.empty() ? initialize_error : native_error;
+    auto* result = static_cast<char*>(CoTaskMemAlloc(message.size() + 1));
+    if (result) memcpy(result, message.c_str(), message.size() + 1);
+    return result;
+}

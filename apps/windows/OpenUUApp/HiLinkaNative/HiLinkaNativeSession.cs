@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows.Threading;
 using OpenUU.App;
 using OpenUU.Client;
 using OpenUU.Shared;
@@ -10,15 +11,19 @@ internal sealed class HiLinkaNativeSession : IDisposable
 {
     private readonly AppState _state;
     private string _binding = "";
+    private long _leaseExpiresAt;
+    private readonly DispatcherTimer _leaseTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     internal HiLinkaNativeSession(string directory, string name)
     {
         HiLinkaRemoteContext.InitializeEmbedded(directory, name);
         _state = new AppState(directory);
+        _leaseTimer.Tick += (_, _) => CheckAuthorization();
     }
 
     internal object Action(JsonElement request)
     {
+        CheckAuthorization();
         switch (request.GetProperty("action").GetString())
         {
             case "identity":
@@ -37,17 +42,24 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 var valid = _state.HostBridge.ConfigureMesh(json);
                 _state.ProbeBridge.ConfigureMesh(json);
                 foreach (var session in _state.HiLinkaSessions) session.Bridge.ConfigureMesh(json);
-                if (!valid)
+                if (!valid || !profile.TryGetProperty("lease_expires_at", out var expiry) ||
+                    !expiry.TryGetInt64(out var expiresAt) || expiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                 {
+                    _leaseExpiresAt = 0;
+                    _leaseTimer.Stop();
                     if (_state.IsHostRunning) _state.StopHostService();
                     _state.DisconnectAllClientSessions();
                     throw new InvalidOperationException("远控私网授权已失效。");
                 }
+                _leaseExpiresAt = expiresAt;
+                _leaseTimer.Start();
                 if (!profile.GetProperty("host_enabled").GetBoolean() && _state.IsHostRunning) _state.StopHostService();
                 break;
             case "host":
                 if (request.GetProperty("enabled").GetBoolean())
                 {
+                    if (_leaseExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                        throw new InvalidOperationException("远控私网授权已失效。");
                     _state.HostPin = request.GetProperty("access_code").GetString() ?? "";
                     _state.HostPort = request.GetProperty("port").GetUInt16();
                     if (!_state.StartHost()) throw new InvalidOperationException("无法启动私网被控监听。");
@@ -79,5 +91,17 @@ internal sealed class HiLinkaNativeSession : IDisposable
                     windows = app.Windows.Select(window => new { window_id = window.WindowId, title = window.Title }) }) }).ToArray(), error = "" };
     }
 
-    public void Dispose() => _state.Dispose();
+    private void CheckAuthorization()
+    {
+        if (_leaseExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return;
+        _leaseTimer.Stop();
+        if (_state.IsHostRunning) _state.StopHostService();
+        _state.DisconnectAllClientSessions();
+    }
+
+    public void Dispose()
+    {
+        _leaseTimer.Stop();
+        _state.Dispose();
+    }
 }

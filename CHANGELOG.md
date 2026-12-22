@@ -8,6 +8,7 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### English
 
+- Preserve native initialization errors, expire embedded listeners and windows when authorization lapses, and add a cross-platform SDK lifecycle/account-isolation regression. Windows SDK builds use UTF-8 and exclude linker artifacts.
 - Add in-process desktop native SDK targets for HiLinka; native libraries expose private sessions and rendering without launching the standalone OpenUU app.
 
 - Add macOS/Windows native profile and command integration, C ABI mesh bridges, native callback lease ownership and explicit inbound pairing permissions. Media stays on the native transport/rendering path.
@@ -17,6 +18,7 @@ This file tracks key updates for each OpenUU release and stays in sync with GitH
 
 ### 简体中文
 
+- 保留原生初始化失败原因，授权到期时停止内嵌监听与窗口，并新增跨平台 SDK 生命周期与账号隔离回归；Windows SDK 使用 UTF-8 编译并剔除链接器产物。
 - 新增 HiLinka 进程内桌面原生 SDK 构建目标，由原生库提供私网会话和渲染，不启动独立 OpenUU 应用。
 
 - 新增 macOS/Windows 原生配置及命令接入、C ABI 私网桥、原生回调授权生命周期和独立的入站配对权限，画面保持原生传输与渲染。

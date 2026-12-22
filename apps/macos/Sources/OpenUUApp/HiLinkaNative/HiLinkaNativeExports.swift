@@ -1,12 +1,23 @@
 import Foundation
 
+@MainActor private var nativeInitializationError = ""
+
 /// 所有入口由 HiLinka 主线程调用；返回的字符串使用配套 free 释放。
 @MainActor
 @_cdecl("hilinka_desktop_create")
 public func hilinkaDesktopCreate(_ directory: UnsafePointer<CChar>?, _ name: UnsafePointer<CChar>?) -> UnsafeMutableRawPointer? {
-    guard Thread.isMainThread, let directory, let name else { return nil }
-    guard let session = try? HiLinkaNativeDesktopSession(directory: String(cString: directory), name: String(cString: name)) else { return nil }
-    return Unmanaged.passRetained(session).toOpaque()
+    nativeInitializationError = ""
+    guard Thread.isMainThread, let directory, let name else {
+        nativeInitializationError = "原生远控必须从主线程传入有效目录和设备名称"
+        return nil
+    }
+    do {
+        let session = try HiLinkaNativeDesktopSession(directory: String(cString: directory), name: String(cString: name))
+        return Unmanaged.passRetained(session).toOpaque()
+    } catch {
+        nativeInitializationError = error.localizedDescription
+        return nil
+    }
 }
 
 @MainActor
@@ -33,4 +44,11 @@ public func hilinkaDesktopDestroy(_ handle: UnsafeMutableRawPointer?) {
     guard Thread.isMainThread, let handle else { return }
     let session = Unmanaged<HiLinkaNativeDesktopSession>.fromOpaque(handle).takeRetainedValue()
     session.shutdown()
+}
+
+/// 初始化失败也保留具体原因，返回字符串沿用统一释放接口。
+@MainActor
+@_cdecl("hilinka_desktop_last_error")
+public func hilinkaDesktopLastError() -> UnsafeMutablePointer<CChar>? {
+    strdup(nativeInitializationError)
 }

@@ -9,6 +9,8 @@ namespace OpenUU.HiLinkaNative;
 /// <summary>由 HiLinka 进程内的 .NET hosting 入口调用，WPF 窗口运行在同进程专用 STA 线程。</summary>
 public static class HiLinkaNativeRuntime
 {
+    [ThreadStatic] private static string? _lastError;
+
     private static readonly Lazy<Dispatcher> Ui = new(() =>
     {
         var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,14 +35,19 @@ public static class HiLinkaNativeRuntime
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static nint Create(nint directory, nint name)
     {
+        _lastError = null;
         try
         {
             var folder = Marshal.PtrToStringUTF8(directory) ?? throw new ArgumentException("Missing private directory.");
             var model = Marshal.PtrToStringUTF8(name) ?? "HiLinka";
             return Ui.Value.Invoke(() => GCHandle.ToIntPtr(GCHandle.Alloc(new HiLinkaNativeSession(folder, model))));
         }
-        catch { return 0; }
+        catch (Exception error) { _lastError = error.GetBaseException().Message; return 0; }
     }
+
+    /// <summary>与 Create 在同一调用线程读取具体错误，避免把依赖缺失误报为普通初始化失败。</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static nint LastError() => Marshal.StringToCoTaskMemUTF8(_lastError ?? "");
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static nint Action(nint handle, nint request)

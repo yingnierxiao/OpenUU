@@ -231,9 +231,11 @@ if ($NativeComponent) {
     $loaderSource = Join-Path $RootDir 'apps\windows\native\hilinka_remote_native.cpp'
     Push-Location $nativeOutDir
     try {
-        & $msvcCl.Source /nologo /O2 /MD /EHsc /std:c++17 /LD /DUNICODE /D_UNICODE "/I$hostHeaders" $loaderSource "/Fe:$(Join-Path $publishDir 'hilinka_remote_native.dll')" ole32.lib
+        & $msvcCl.Source /nologo /O2 /MD /EHsc /std:c++17 /utf-8 /LD /DUNICODE /D_UNICODE "/I$hostHeaders" $loaderSource "/Fe:$(Join-Path $publishDir 'hilinka_remote_native.dll')" ole32.lib
         if ($LASTEXITCODE -ne 0) { throw "Native hosting loader build failed." }
     } finally { Pop-Location }
+    # 链接器导入库只用于开发，不进入客户端资源目录。
+    Get-ChildItem $publishDir -File | Where-Object { $_.Extension -in '.lib', '.exp', '.pdb' } | Remove-Item -Force
     if (Test-Path (Join-Path $publishDir 'OpenUU.exe')) { throw "Native SDK must not contain a standalone app executable." }
     Write-Host "Native HiLinka libraries created at $publishDir; no standalone application built."
     return

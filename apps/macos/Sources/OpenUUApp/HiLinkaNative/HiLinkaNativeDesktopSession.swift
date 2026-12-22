@@ -15,13 +15,21 @@ final class HiLinkaNativeDesktopSession {
     private var binding = ""
     private var hostRunning = false
     private var errorMessage = ""
+    private let controlGeneration = HostCaptureGeneration()
+    private var leaseExpiresAt: TimeInterval = 0
+    private var leaseTimer: Timer?
 
     init(directory: String, name: String) throws {
         try HiLinkaRemoteContext.prepareEmbedded(directory: directory)
         deviceName = name
         bridge = OpenUUBridge(deviceName: name)
+        let events = controlGeneration
         bridge.onControlEvent = { [weak self] event in
-            Task { @MainActor [weak self] in self?.receive(event) }
+            let generation = events.current
+            Task { @MainActor [weak self] in
+                guard events.current == generation else { return }
+                self?.receive(event)
+            }
         }
         bridge.onStatus = { [weak self] message in
             Task { @MainActor [weak self] in
@@ -43,12 +51,25 @@ final class HiLinkaNativeDesktopSession {
             if binding != next { stopHost(); disconnect() }
             binding = next
             profile = json
+            // 刷新授权前撤销已排队的旧输入，避免撤销后继续注入。
+            controlGeneration.advance()
             let valid = bridge.configureMesh(json)
             for viewer in viewers.values { _ = viewer.bridge.configureMesh(json) }
-            guard valid else { stopHost(); disconnect(); throw failure("远控私网授权已失效") }
+            guard valid, let expires = (value as? [String: Any])?["lease_expires_at"] as? NSNumber,
+                  expires.doubleValue > Date().timeIntervalSince1970 else {
+                expireAuthorization()
+                throw failure("远控私网授权已失效")
+            }
+            leaseExpiresAt = expires.doubleValue
+            if leaseTimer == nil {
+                leaseTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.checkAuthorization() }
+                }
+            }
             if (value as? [String: Any])?["host_enabled"] as? Bool != true { stopHost() }
         case "host":
             if input["enabled"] as? Bool == true {
+                guard leaseExpiresAt > Date().timeIntervalSince1970 else { throw failure("远控私网授权已失效") }
                 guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw failure("请在系统设置中为 HiLinka 开启屏幕录制和辅助功能权限") }
                 let code = input["access_code"] as? String ?? ""
                 guard (6...128).contains(code.utf8.count) else { throw failure("远控访问码无效") }
@@ -75,6 +96,7 @@ final class HiLinkaNativeDesktopSession {
 
     private func receive(_ event: ControlEventMessage) {
         guard hostRunning else { return }
+        guard leaseExpiresAt > Date().timeIntervalSince1970 else { expireAuthorization(); return }
         switch event.type {
         case "start_session":
             guard event.bundle_id == MultiWindowCaptureManager.fullDesktopBundleID else { return }
@@ -105,7 +127,18 @@ final class HiLinkaNativeDesktopSession {
     private func stopCapture() { generation.advance(); capture?.retire(); capture = nil }
     private func stopHost() { hostRunning = false; bridge.stopHost(); stopCapture() }
     private func disconnect() { for viewer in viewers.values { viewer.disconnect() }; viewers.removeAll() }
-    func shutdown() { stopHost(); disconnect() }
+    private func checkAuthorization() {
+        if leaseExpiresAt <= Date().timeIntervalSince1970 { expireAuthorization() }
+    }
+    private func expireAuthorization() {
+        controlGeneration.advance()
+        leaseTimer?.invalidate()
+        leaseTimer = nil
+        leaseExpiresAt = 0
+        stopHost()
+        disconnect()
+    }
+    func shutdown() { expireAuthorization() }
     var snapshot: [String: Any] {
         ["pid": ProcessInfo.processInfo.processIdentifier, "updated_at": Date().timeIntervalSince1970,
          "host_running": hostRunning, "screen_permission": CGPreflightScreenCaptureAccess(), "input_permission": AXIsProcessTrusted(),

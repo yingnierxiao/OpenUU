@@ -40,10 +40,21 @@ P2P/中继状态应取自宿主 mesh。内层 QUIC 连接并不能证明外层 m
 
 ## Embedded desktop SDK / 进程内桌面 SDK
 
-HiLinka must use the native library targets, not launch the standalone OpenUU GUI. macOS builds `libHiLinkaRemoteNative.dylib` with `scripts/build-macos-native-sdk.sh`; Windows builds `hilinka_remote_native.dll` plus managed/media libraries with `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <directory>`. The Windows component currently requires an installed Microsoft .NET Desktop Runtime 8 or later. Its WPF renderer uses a dedicated STA thread inside the HiLinka process. macOS entry points run on the existing AppKit main thread. Both expose `hilinka_desktop_create/action/free_string/destroy`; JSON carries configuration and small control operations only. Video stays on native callbacks and decoding queues.
+HiLinka must use the native library targets, not launch the standalone OpenUU GUI. macOS builds `libHiLinkaRemoteNative.dylib` with `scripts/build-macos-native-sdk.sh`; Windows builds `hilinka_remote_native.dll` plus managed/media libraries with `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <directory>`. The Windows component currently requires an installed Microsoft .NET Desktop Runtime 8 or later. Its WPF renderer uses a dedicated STA thread inside the HiLinka process. macOS entry points run on the existing AppKit main thread. Both expose `hilinka_desktop_create/action/free_string/destroy/last_error`; JSON carries configuration and small control operations only. Video stays on native callbacks and decoding queues.
 
 The embedding app owns device management, pairing, permission UI and windows. No standalone app startup, tray, coordinator, mDNS or Dock proxy process is needed. The macOS SDK currently supplies full-desktop streaming; per-app sharing, mobile embedding, clipboard and audio acceptance remain separate validation items. Compilation and public-identity smoke tests do not prove a real screen/input round trip.
 
-HiLinka 必须使用原生库目标，而不是启动独立 OpenUU 界面。macOS 通过 `scripts/build-macos-native-sdk.sh` 构建 `libHiLinkaRemoteNative.dylib`；Windows 通过 `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <目录>` 构建 `hilinka_remote_native.dll` 与托管、媒体依赖库。Windows 组件当前要求已安装 Microsoft .NET Desktop Runtime 8 或更新版本，WPF 渲染运行在 HiLinka 同一进程的独立 STA 线程；Mac 接口由 HiLinka 已有 AppKit 主线程调用。两端统一暴露 `hilinka_desktop_create/action/free_string/destroy`。JSON 只传配置与少量控制命令，视频直接进入原生回调和解码队列。
+HiLinka 必须使用原生库目标，而不是启动独立 OpenUU 界面。macOS 通过 `scripts/build-macos-native-sdk.sh` 构建 `libHiLinkaRemoteNative.dylib`；Windows 通过 `scripts/build-windows.ps1 -NativeComponent -SkipZip -SkipInstaller -OutDir <目录>` 构建 `hilinka_remote_native.dll` 与托管、媒体依赖库。Windows 组件当前要求已安装 Microsoft .NET Desktop Runtime 8 或更新版本，WPF 渲染运行在 HiLinka 同一进程的独立 STA 线程；Mac 接口由 HiLinka 已有 AppKit 主线程调用。两端统一暴露 `hilinka_desktop_create/action/free_string/destroy/last_error`。JSON 只传配置与少量控制命令，视频直接进入原生回调和解码队列。
 
 设备管理、配对、权限界面和窗口归 HiLinka，不需要启动独立应用、托盘、协调服务、mDNS 或 Dock 代理进程。Mac SDK 当前提供完整桌面流；单应用共享、移动端接入、剪贴板及音频验收仍需单独完成。编译与公开身份冒烟测试不能当作真实画面与输入往返验收。
+
+
+## Shared window UI / 统一窗口界面
+
+The embedded SDK currently reuses AppKit/WPF viewer windows. These are not the final HiLinka UI. HiLinka will own its Tauri/HTML session window and toolbar, with native video surfaces attached to a trusted host window. Native handles belong to Rust, not webpage input. Video must stay off JSON/Base64 bridges. Window closure, focus, DPI changes, IME, authorization expiry and native callback teardown require explicit validation.
+
+内嵌 SDK 当前仍复用 AppKit/WPF 远控窗口，并不是最终 HiLinka 界面。HiLinka 将使用 Tauri/HTML 会话窗口和工具栏，把原生画面表面挂到可信宿主窗口。系统句柄由 Rust 管理，不能由网页传入。视频不能经 JSON/Base64 桥传输。窗口关闭、焦点、DPI、输入法、授权到期及原生回调销毁必须单独验收。
+
+Run python3 scripts/smoke-native-sdk.py <library> on the build host to verify initialization diagnostics, in-process ownership, account identity isolation/retention and rejection of an unauthorized listener. This regression does not capture or control the desktop.
+
+在构建主机执行 python3 scripts/smoke-native-sdk.py <动态库>，验证初始化诊断、进程归属、账号身份隔离及保留、无授权监听拒绝。该回归不采集或控制桌面，不能当作真实互控验收。
