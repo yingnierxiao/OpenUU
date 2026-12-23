@@ -52,6 +52,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private var frames=0L
     private var apps=JSONArray()
     private val windows=linkedMapOf<Int,JSONObject>()
+    private val closed=HashSet<Int>()
     private val surfaces=linkedMapOf<Int,HiLinkaRemoteSurface>()
     private val folder=directory
     private val deviceName=name
@@ -102,8 +103,12 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             "close_window","start_app","input_text"->{
                 checkSession(request);val id=request.getInt("window_id")
                 when(request.getString("action")) {
-                    "close_window"->{surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
-                    "start_app"->OpenUUNativeBridge.nativeStartRemoteSession(viewer,request.getString("bundle_id"),0)
+                    "close_window"->{closed.add(id);surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
+                    "start_app"->{
+                        val bundle=request.getString("bundle_id")
+                        check((0 until apps.length()).any{apps.optJSONObject(it)?.optString("bundle_id")==bundle}){"无效远端应用"}
+                        closed.clear();OpenUUNativeBridge.nativeStartRemoteSession(viewer,bundle,0)
+                    }
                     "input_text"->{val text=request.getString("text");require(text.length<=4096);OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)}
                 }
             }
@@ -152,7 +157,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         }
         main.post {
             try {
-                if(token!=generation||!connected)return@post
+                if(token!=generation||!connected||id in closed)return@post
                 if(!windows.containsKey(id)&&windows.size>=32)return@post
                 frames++;windows[id]=JSONObject().put("window_id",id).put("title",target).put("width",w).put("height",h)
                 surfaces[id]?.video(codec,flags,ts,w,h,data)
@@ -164,7 +169,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
-    private fun disconnectViewer(){generation++;frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    private fun disconnectViewer(){generation++;frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
     private fun invalidate(){expires=0;stopHost();disconnectViewer()}
     fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
     override fun onControl(json:String){val token=generation;main.post {

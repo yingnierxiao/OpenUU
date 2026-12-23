@@ -22,6 +22,7 @@
     uint64_t _frames;
     NSArray *_apps;
     NSMutableDictionary<NSNumber *,NSDictionary *> *_windows;
+    NSMutableSet<NSNumber *> *_closed;
     NSMutableDictionary<NSNumber *,HiLinkaRemoteSurface *> *_surfaces;
     dispatch_source_t _timer;
 }
@@ -31,7 +32,7 @@
         _keyframeRequests=[NSMutableDictionary new];
         _runtime=openuu_runtime_create_with_dir(name.UTF8String,directory.UTF8String);
         if(!_runtime||openuu_mesh_enable(_runtime)!=0){[self destroy];return nil;}
-        openuu_set_client_no_trust(_runtime,true);_windows=[NSMutableDictionary new];_surfaces=[NSMutableDictionary new];_apps=@[];_profile=@{};_target=@"";_status=@"";
+        openuu_set_client_no_trust(_runtime,true);_windows=[NSMutableDictionary new];_closed=[NSMutableSet new];_surfaces=[NSMutableDictionary new];_apps=@[];_profile=@{};_target=@"";_status=@"";
         _timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
         __weak HiLinkaRemoteSession *weak=self;dispatch_source_set_timer(_timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),NSEC_PER_SEC,NSEC_PER_MSEC*100);dispatch_source_set_event_handler(_timer,^{HiLinkaRemoteSession *session=weak;if(session&&session->_expires<=NSDate.date.timeIntervalSince1970)[session invalidate];});dispatch_resume(_timer);
     }return self;
@@ -59,8 +60,8 @@
     else if([action isEqual:@"host"]){if([request[@"enabled"] boolValue])@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"iOS 支持主控，系统不提供全机触控注入接口" userInfo:nil];}
     else if([action isEqual:@"close_window"]||[action isEqual:@"start_app"]||[action isEqual:@"input_text"]){
         [self requireSession:request];NSNumber *window=request[@"window_id"];
-        if([action isEqual:@"close_window"]){[_surfaces[window] removeFromSuperview];[_surfaces removeObjectForKey:window];[_windows removeObjectForKey:window];openuu_stop_remote_session(_runtime,window.unsignedIntValue);}
-        else if([action isEqual:@"start_app"]){NSString *bundle=request[@"bundle_id"];BOOL known=NO;for(NSDictionary *app in _apps)known|=[app[@"bundle_id"] isEqual:bundle];if(!known)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效远端应用" userInfo:nil];openuu_start_remote_session(_runtime,bundle.UTF8String,0);}
+        if([action isEqual:@"close_window"]){[_closed addObject:window];[_surfaces[window] removeFromSuperview];[_surfaces removeObjectForKey:window];[_windows removeObjectForKey:window];openuu_stop_remote_session(_runtime,window.unsignedIntValue);}
+        else if([action isEqual:@"start_app"]){NSString *bundle=request[@"bundle_id"];BOOL known=NO;for(NSDictionary *app in _apps)known|=[app[@"bundle_id"] isEqual:bundle];if(!known)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效远端应用" userInfo:nil];[_closed removeAllObjects];openuu_start_remote_session(_runtime,bundle.UTF8String,0);}
         else {NSString *text=request[@"text"];if(text.length<=4096)openuu_send_text_commit(_runtime,window.unsignedIntValue,text.UTF8String);}
     }else if(![action isEqual:@"status"])@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"不支持的原生操作" userInfo:nil];
     return @{@"controller_supported":@YES,@"host_supported":@NO,@"host_running":@NO,@"sessions":_sessionID?@[@{@"target":_target,@"session_id":_sessionID,@"name":_target,@"connected":@(_connected),@"status":_status,@"frames_received":@(_frames),@"apps":_apps,@"windows":_windows.allValues}]:@[],@"error":@""};
@@ -83,9 +84,9 @@
 }
 - (void)control:(NSDictionary *)event {if(!_destroyed&&[event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];}
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags window:(uint32_t)window width:(uint16_t)width height:(uint16_t)height {
-    if(!_connected||_destroyed||(!_windows[@(window)]&&_windows.count>=32))return;_frames++;NSNumber *key=@(window);_windows[key]=@{@"window_id":key,@"title":_target,@"width":@(width),@"height":@(height)};[_surfaces[key] video:packet codec:codec flags:flags width:width height:height];
+    if(!_connected||_destroyed||[_closed containsObject:@(window)]||(!_windows[@(window)]&&_windows.count>=32))return;_frames++;NSNumber *key=@(window);_windows[key]=@{@"window_id":key,@"title":_target,@"width":@(width),@"height":@(height)};[_surfaces[key] video:packet codec:codec flags:flags width:width height:height];
 }
-- (void)disconnect { [_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
+- (void)disconnect { [_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];[_closed removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
 - (BOOL)accepts:(HiLinkaRemoteCallback *)callback { return !_destroyed&&_expires>NSDate.date.timeIntervalSince1970&&callback==_callbacks; }
 - (void)callbackStatus:(NSString *)message from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self status:message]; }
 - (void)callbackControl:(NSDictionary *)event from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self control:event]; }
