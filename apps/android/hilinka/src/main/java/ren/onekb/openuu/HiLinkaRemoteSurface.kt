@@ -18,6 +18,9 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private var aspect=1f
     private var output:Surface?=null
     private var released=false
+    private var lastRect:JSONObject?=null
+    private var viewport:android.webkit.WebView?=null
+    private val viewportChanged=android.view.View.OnLayoutChangeListener {_,_,_,_,_,_,_,_,_->lastRect?.let{layout(it)}}
     private val decoder=VideoDecoderSurface(onTelemetry={stats->activity.runOnUiThread {
         if(released)return@runOnUiThread
         logicalWidth=stats.width.coerceAtLeast(1);logicalHeight=stats.height.coerceAtLeast(1)
@@ -45,11 +48,25 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         val values=listOf("x","y","width","height").map{rect.getDouble(it)}
         require(values.all{it.isFinite()&&it in 0.0..1.0}&&values[2]>0&&values[3]>0&&values[0]+values[2]<=1.000001&&values[1]+values[3]<=1.000001)
         val root=activity.findViewById<FrameLayout>(android.R.id.content)
+        val web=viewport?:findWebView(root)?.also{viewport=it;it.addOnLayoutChangeListener(viewportChanged)}
+            ?:error("Tauri WebView 尚未就绪")
+        require(web.width>0&&web.height>0){"Tauri 视口尚未布局"}
+        val origin=IntArray(2);val parentOrigin=IntArray(2)
+        web.getLocationInWindow(origin);root.getLocationInWindow(parentOrigin)
+        lastRect=JSONObject(rect.toString())
         if(container.parent==null)root.addView(container)
-        container.layoutParams=FrameLayout.LayoutParams((root.width*values[2]).toInt().coerceAtLeast(1),(root.height*values[3]).toInt().coerceAtLeast(1)).apply{leftMargin=(root.width*values[0]).toInt();topMargin=(root.height*values[1]).toInt()}
+        container.layoutParams=FrameLayout.LayoutParams((web.width*values[2]).toInt().coerceAtLeast(1),(web.height*values[3]).toInt().coerceAtLeast(1)).apply{
+            leftMargin=origin[0]-parentOrigin[0]+(web.width*values[0]).toInt()
+            topMargin=origin[1]-parentOrigin[1]+(web.height*values[1]).toInt()
+        }
+    }
+    private fun findWebView(view:android.view.View):android.webkit.WebView? {
+        if(view is android.webkit.WebView)return view
+        if(view is android.view.ViewGroup)for(index in 0 until view.childCount)findWebView(view.getChildAt(index))?.let{return it}
+        return null
     }
     fun video(codec:Int,flags:Int,timestamp:Long,width:Int,height:Int,data:ByteArray){decoder.submitFrame(codec,flags,timestamp,width,height,data)}
-    fun release(){if(released)return;released=true;texture.setOnTouchListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
+    fun release(){if(released)return;released=true;viewport?.removeOnLayoutChangeListener(viewportChanged);viewport=null;lastRect=null;texture.setOnTouchListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
     override fun onSurfaceTextureAvailable(value:SurfaceTexture,width:Int,height:Int){output=Surface(value);decoder.attachSurface(output!!)}
     override fun onSurfaceTextureSizeChanged(value:SurfaceTexture,width:Int,height:Int){}
     override fun onSurfaceTextureUpdated(value:SurfaceTexture){}
