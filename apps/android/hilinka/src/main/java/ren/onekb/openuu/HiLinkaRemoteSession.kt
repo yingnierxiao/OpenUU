@@ -1,0 +1,189 @@
+package ren.onekb.openuu
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/** 只接收 HiLinka 控制面授权，不启动 OpenUU 公网发现、独立账号或配对界面。 */
+class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:String):NativeCallbackListener {
+    companion object {
+        const val PROJECTION_REQUEST=4301
+        const val DESKTOP=0x7fffff00
+        const val BUNDLE="__openuu_full_desktop__"
+        @Volatile var active:HiLinkaRemoteSession?=null; private set
+        @JvmStatic fun isHostAuthorized()=active?.let{it.hostRunning&&it.expires>System.currentTimeMillis()/1000}==true
+        @JvmStatic fun projectionResult(activity:Activity,request:Int,result:Int,data:Intent?):Boolean {
+            if(request!=PROJECTION_REQUEST)return false
+            val session=active ?: return true
+            session.pending=false
+            if(!session.profile.optBoolean("host_enabled")||session.expires<=System.currentTimeMillis()/1000||session.destroyed)return true
+            if(result!=Activity.RESULT_OK||data==null){session.error="屏幕共享授权已取消";return true}
+            val intent=Intent(activity,HiLinkaRemoteCaptureService::class.java).putExtra("result",result).putExtra("projection",data)
+            if(Build.VERSION.SDK_INT>=26)activity.startForegroundService(intent) else activity.startService(intent)
+            return true
+        }
+    }
+    private val main=Handler(Looper.getMainLooper())
+    private var host=0L
+    private var viewer=0L
+    private var profile=JSONObject()
+    @Volatile private var expires=0L
+    private var binding=""
+    private var target=""
+    private var sessionId=""
+    private var connected=false
+    @Volatile private var hostRunning=false
+    @Volatile private var subscribed=false
+    private var destroyed=false
+    private var pending=false
+    private var port=39481
+    private var accessCode=""
+    private var error=""
+    private var status=""
+    private var frames=0L
+    private var apps=JSONArray()
+    private val windows=linkedMapOf<Int,JSONObject>()
+    private val surfaces=linkedMapOf<Int,HiLinkaRemoteSurface>()
+    private val folder=directory
+    private val deviceName=name
+    @Volatile private var generation=0L
+    @Volatile private var frameGate=HiLinkaRemoteFrameGate()
+    private val requestScheduled=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val keyframeRequests=HashMap<Int,Long>()
+    private val tick=object:Runnable {override fun run(){if(expires<=System.currentTimeMillis()/1000)invalidate();main.postDelayed(this,1000)}}
+    init {
+        File(directory).mkdirs()
+        check(OpenUUNativeBridge.nativeInitAndroidContext(activity.applicationContext)==0)
+        host=OpenUUNativeBridge.nativeCreateMeshRuntime(directory,name,this)
+        check(host!=0L){"无法初始化私网远控"}
+        active=this;main.postDelayed(tick,1000)
+    }
+    fun action(request:JSONObject):JSONObject {
+        check(!destroyed){"远控组件已销毁"}
+        if(expires<=System.currentTimeMillis()/1000)invalidate()
+        when(request.getString("action")) {
+            "identity"->return JSONObject(OpenUUNativeBridge.nativeMeshIdentity(host))
+            "configure"->{
+                val next=request.getJSONObject("profile");val expiry=next.optLong("lease_expires_at")
+                if(expiry<=System.currentTimeMillis()/1000){invalidate();error("私网授权已到期")}
+                val address=next.optString("local_ip")+"|"+next.optString("network")
+                if(binding.isNotEmpty()&&address!=binding)invalidate()
+                if(OpenUUNativeBridge.nativeConfigureMesh(host,next.toString())!=0){invalidate();error("无效私网授权")}
+                if(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,next.toString())!=0){invalidate();error("远控授权已撤销")}
+                profile=next;expires=expiry;binding=address
+                if(!next.optBoolean("host_enabled"))stopHost()
+            }
+            "host"->{
+                if(!request.optBoolean("enabled"))stopHost() else {
+                    check(profile.optBoolean("host_enabled")&&expires>System.currentTimeMillis()/1000){"缺少被控授权"}
+                    if(HiLinkaRemoteInputService.active==null){activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));error("请在辅助功能中启用 HiLinka 远程输入，再允许控制")}
+                    port=request.getInt("port");accessCode=request.getString("access_code")
+                    if(!hostRunning&&!pending){pending=true;activity.startActivityForResult((activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).createScreenCaptureIntent(),PROJECTION_REQUEST)}
+                }
+            }
+            "connect"->{
+                check(expires>System.currentTimeMillis()/1000){"私网授权已到期"}
+                disconnectViewer()
+                viewer=OpenUUNativeBridge.nativeCreateMeshRuntime(folder,deviceName,HiLinkaRemoteViewerListener(this,generation))
+                check(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,profile.toString())==0){"私网主控初始化失败"}
+                target=request.getString("target");sessionId=UUID.randomUUID().toString();frames=0;error=""
+                check(OpenUUNativeBridge.nativeConnectSmart(viewer,target,request.getInt("port"),request.getString("access_code"))==0){"远控连接失败"}
+            }
+            "disconnect"->disconnectViewer()
+            "close_window","start_app","input_text"->{
+                checkSession(request);val id=request.getInt("window_id")
+                when(request.getString("action")) {
+                    "close_window"->{surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
+                    "start_app"->OpenUUNativeBridge.nativeStartRemoteSession(viewer,request.getString("bundle_id"),0)
+                    "input_text"->{val text=request.getString("text");require(text.length<=4096);OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)}
+                }
+            }
+            "status"->{}
+            else->error("不支持的原生远控操作")
+        }
+        return snapshot()
+    }
+    fun surface(request:JSONObject):JSONObject {
+        checkSession(request);val id=request.getInt("window_id")
+        when(request.getString("action")) {
+            "detach"->surfaces.remove(id)?.release()
+            "focus"->{}
+            "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id)}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
+            else->error("不支持的画面操作")
+        }
+        return JSONObject().put("attached",surfaces.containsKey(id))
+    }
+    private fun checkSession(request:JSONObject){check(connected&&expires>System.currentTimeMillis()/1000&&request.optString("target")==target&&request.optString("session_id")==sessionId){"远控会话已失效"}}
+    private fun snapshot()=JSONObject().put("controller_supported",true).put("host_supported",true).put("host_running",hostRunning).put("host_pending",pending).put("error",error).put("sessions",JSONArray().apply {
+        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("frames_received",frames).put("apps",apps).put("windows",JSONArray(windows.values.toList())))
+    })
+    fun viewerStatus(token:Long,message:String){main.post {
+        if(token!=generation)return@post
+        status=message
+        if(message.startsWith("connected to host:")){connected=true;OpenUUNativeBridge.nativeSendStreamQuality(viewer,2,1920,30,6000,false,true);OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
+        else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer();status=message}
+    }}
+    fun viewerControl(token:Long,json:String){main.post {if(token!=generation)return@post;val event=runCatching{JSONObject(json)}.getOrNull()?:return@post;if(event.optString("type")=="list_apps_resp")apps=event.optJSONArray("apps")?:JSONArray()}}
+    fun viewerVideo(token:Long,codec:Int,flags:Int,id:Int,ts:Long,w:Int,h:Int,data:ByteArray){
+        if(token!=generation||data.size>4*1024*1024)return
+        val gate=frameGate
+        if(!gate.acquire(id,flags)){
+            if(requestScheduled.compareAndSet(false,true))main.post {
+                requestScheduled.set(false)
+                if(token!=generation)return@post
+                for(window in gate.takeRequests()){
+                    val now=android.os.SystemClock.uptimeMillis()
+                    if(now-(keyframeRequests[window]?:0)>=1000){
+                        keyframeRequests[window]=now
+                        OpenUUNativeBridge.nativeRequestKeyframe(viewer,window)
+                    }
+                }
+            }
+            return
+        }
+        main.post {
+            try {
+                if(token!=generation||!connected)return@post
+                if(!windows.containsKey(id)&&windows.size>=32)return@post
+                frames++;windows[id]=JSONObject().put("window_id",id).put("title",target).put("width",w).put("height",h)
+                surfaces[id]?.video(codec,flags,ts,w,h,data)
+            }finally{gate.release()}
+        }
+    }
+    fun captureFailed(message:String){error=message;pending=false;captureStopped()}
+    fun captureStopped(){hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host)}
+    fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
+    fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
+    private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
+    private fun disconnectViewer(){generation++;frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    private fun invalidate(){expires=0;stopHost();disconnectViewer()}
+    fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
+    override fun onControl(json:String){val token=generation;main.post {
+        if(token!=generation)return@post
+        if(!isHostAuthorized()||json.length>1048576)return@post
+        val event=runCatching{JSONObject(json)}.getOrNull()?:return@post
+        when(event.optString("type")) {
+            "start_session"->{subscribed=true;HiLinkaRemoteCaptureService.active?.setStreaming(true)}
+            "request_keyframe"->HiLinkaRemoteCaptureService.active?.requestKeyframe()
+            "list_apps_req"->OpenUUNativeBridge.nativeSendAppListJson(host,"[]")
+            "stop_session"->{subscribed=false;HiLinkaRemoteCaptureService.active?.setStreaming(false)}
+            "mouse","scroll","key","text_commit"->if(subscribed)HiLinkaRemoteInputService.active?.input(event)
+        }
+    }}
+    override fun onStatus(msg:String){main.post{
+        if(msg.startsWith("host error"))error="被控端连接失败"
+        if(msg=="client disconnected"){subscribed=false;HiLinkaRemoteCaptureService.active?.setStreaming(false)}
+    }}
+    override fun onVideo(codec:Int,flags:Int,windowId:Int,timestampUs:Long,width:Int,height:Int,data:ByteArray){}
+    override fun onAudio(codec:Int,flags:Int,channels:Int,sampleRate:Int,timestampUs:Long,data:ByteArray){}
+    override fun onProbeResult(json:String){}
+}

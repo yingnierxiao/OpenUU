@@ -74,6 +74,7 @@ public sealed class AppState : ObservableBase, IDisposable
     public DeviceBookStore DeviceBook { get; }
 
     private readonly string? _customConfigDir;
+    private string? _hiLinkaMeshProfile;
     private readonly string _prefsPath;
     private UserPrefsModel _prefs = new();
 
@@ -1533,6 +1534,18 @@ public sealed class AppState : ObservableBase, IDisposable
         OnSessionStatsChanged();
     }
 
+    /// <summary>保存已经验证的私网授权，使后续创建的控制会话在拨号前取得相同配置。</summary>
+    internal bool ConfigureHiLinkaMesh(string profile)
+    {
+        _hiLinkaMeshProfile = null;
+        bool valid = HostBridge.ConfigureMesh(profile);
+        valid &= ProbeBridge.ConfigureMesh(profile);
+        valid &= DiagBridge.ConfigureMesh(profile);
+        foreach (var session in _sessions.Values) valid &= session.Bridge.ConfigureMesh(profile);
+        if (valid) _hiLinkaMeshProfile = profile;
+        return valid;
+    }
+
     private RemotePeerSession EnsureSession(ManagedRemoteDevice device)
     {
         if (_sessions.TryGetValue(device.Id, out var existing))
@@ -1557,6 +1570,12 @@ public sealed class AppState : ObservableBase, IDisposable
             MapCtrlToMacCommandPref = _mapCtrlToMacCommand,
             InvertRemoteScroll = _invertRemoteScroll
         };
+        if (HiLinkaRemoteContext.Embedded &&
+            (_hiLinkaMeshProfile == null || !sess.Bridge.ConfigureMesh(_hiLinkaMeshProfile)))
+        {
+            sess.Dispose();
+            throw new InvalidOperationException("远控私网授权已失效。");
+        }
         sess.SetLanUnlimitedQualityEnabled(_lanUnlimitedQualityEnabled);
         sess.ApplyStreamQuality(_defaultQualityMode);
 

@@ -2,28 +2,6 @@ package ren.onekb.openuu
 
 import android.content.Context
 
-interface NativeCallbackListener {
-    fun onControl(json: String)
-    fun onVideo(
-        codec: Int,
-        flags: Int,
-        windowId: Int,
-        timestampUs: Long,
-        width: Int,
-        height: Int,
-        data: ByteArray
-    )
-    fun onAudio(
-        codec: Int,
-        flags: Int,
-        channels: Int,
-        sampleRate: Int,
-        timestampUs: Long,
-        data: ByteArray
-    )
-    fun onStatus(msg: String)
-    fun onProbeResult(json: String)
-}
 
 object OpenUUNativeBridge {
     init {
@@ -38,6 +16,15 @@ object OpenUUNativeBridge {
 
     @JvmStatic
     external fun nativeCreateRuntime(deviceName: String, listener: NativeCallbackListener): Long
+
+    @JvmStatic
+    external fun nativeCreateMeshRuntime(directory: String, deviceName: String, listener: NativeCallbackListener): Long
+
+    @JvmStatic
+    external fun nativeConfigureMesh(handle: Long, profile: String): Int
+
+    @JvmStatic
+    external fun nativeMeshIdentity(handle: Long): String
 
     @JvmStatic
     external fun nativeDestroyRuntime(handle: Long)

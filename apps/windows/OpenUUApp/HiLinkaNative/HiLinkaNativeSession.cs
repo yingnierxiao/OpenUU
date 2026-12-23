@@ -39,9 +39,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 }
                 _binding = binding;
                 var json = profile.GetRawText();
-                var valid = _state.HostBridge.ConfigureMesh(json);
-                _state.ProbeBridge.ConfigureMesh(json);
-                foreach (var session in _state.HiLinkaSessions) session.Bridge.ConfigureMesh(json);
+                var valid = _state.ConfigureHiLinkaMesh(json);
                 if (!valid || !profile.TryGetProperty("lease_expires_at", out var expiry) ||
                     !expiry.TryGetInt64(out var expiresAt) || expiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                 {
@@ -67,6 +65,8 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 else _state.StopHostService();
                 break;
             case "connect":
+                if (_leaseExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    throw new InvalidOperationException("远控私网授权已失效。");
                 var target = request.GetProperty("target").GetString() ?? "";
                 var device = new ManagedRemoteDevice { Id = "ephemeral:hilinka:" + target, Target = target,
                     Alias = "HiLinka · " + (request.GetProperty("name").GetString() ?? target), Port = request.GetProperty("port").GetUInt16() };
@@ -93,7 +93,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
             default: throw new InvalidOperationException("不支持的原生远控操作。");
         }
         return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _state.IsHostRunning,
-            sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, session_id = session.Id, name = session.Alias, connected = session.IsConnected, windows = session.HiLinkaWindows,
+            sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, session_id = session.HiLinkaSessionId, name = session.Alias, connected = session.IsConnected, windows = session.HiLinkaWindows,
                 status = session.StatusMessage, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
                 apps = session.RemoteApps.Select(app => new { bundle_id = app.BundleId, name = app.Name,
                     windows = app.Windows.Select(window => new { window_id = window.WindowId, title = window.Title }) }) }).ToArray(), error = "" };
@@ -102,7 +102,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
     private RemotePeerSession Selected(JsonElement request) {
         string? target = request.GetProperty("target").GetString();
         string? id = request.GetProperty("session_id").GetString();
-        return _state.HiLinkaSessions.FirstOrDefault(session => session.Target == target && session.Id == id && session.IsConnected)
+        return _state.HiLinkaSessions.FirstOrDefault(session => session.Target == target && session.HiLinkaSessionId == id && session.IsConnected)
             ?? throw new InvalidOperationException("远控窗口授权已失效。");
     }
 

@@ -479,3 +479,14 @@ Released under the [MIT License](./LICENSE).
 ### HiLinka native SDK (fork integration)
 
 The HiLinka fork can build an in-process Linux host without GTK: `cargo build --locked --release --manifest-path crates/openuu-linux/Cargo.toml --no-default-features --lib`. The output is `libopenuu_linux.so`; it uses the host-provided private mesh profile and does not start public discovery or a standalone application. Linux hosting requires an accessible X11 or Wayland desktop and GStreamer runtime plugins (including an H.264 encoder). Windows exposes an embeddable video/input surface; `dotnet run --project apps/windows/HiLinkaSurfaceTests -c Release` checks native viewport geometry and lifecycle. Real desktop permissions and cross-device acceptance must be tested separately.
+
+The explicit `windows_controller_virtual_desktop` Linux test and `apps/windows/HiLinkaCrossMachineTests` exercise two real machines: Xvfb capture, QUIC, Windows H.264 decoding/rendered pixels, X11 mouse/text delivery, reconnect, stale-session rejection, and authorization expiry. See [the test procedure](docs/hilinka-cross-machine-test.md). These tests use an isolated private test network and do not verify the installed HiLinka Tauri workflow or Wayland permissions.
+
+### HiLinka embedded SDK across platforms
+
+HiLinka supplies account and private-network authorization, retaining its Tauri/HTML UI.
+Linux's native-sdk feature adds a GTK3 controller surface with mouse, keyboard and IME input.
+Android provides an H.264 controller and a MediaProjection host with user-enabled Accessibility input.
+iOS provides an AVSampleBufferDisplayLayer controller; system-wide input injection is outside this SDK's scope.
+Mobile video queues are bounded and recover at a keyframe. Disconnect revokes retiring session callbacks.
+See HiLinka's integration document for installed-client acceptance; library tests do not imply device acceptance.

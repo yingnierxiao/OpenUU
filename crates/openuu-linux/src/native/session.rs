@@ -1,3 +1,4 @@
+use super::viewer::NativeViewer;
 use crate::bridge::CoreBridge;
 use crate::host::{
     host_control::HostUiController, manager::HostSessionCoordinator,
@@ -11,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Linux 仅提供被控组件；GTK 主窗口和公网发现不随 SDK 启动。
+/// Linux 主控和被控共用私网授权，不创建独立业务窗口或公网发现服务。
 pub struct NativeHostSession {
     bridge: Arc<CoreBridge>,
     host: Option<Arc<HostSessionCoordinator>>,
@@ -19,6 +20,10 @@ pub struct NativeHostSession {
     lease: u64,
     host_allowed: bool,
     port: u16,
+    directory: std::path::PathBuf,
+    device_name: String,
+    profile: Value,
+    viewers: std::collections::BTreeMap<String, NativeViewer>,
 }
 
 impl NativeHostSession {
@@ -31,11 +36,16 @@ impl NativeHostSession {
             lease: 0,
             host_allowed: false,
             port: 0,
+            directory: directory.to_owned(),
+            device_name: name.to_owned(),
+            profile: json!({}),
+            viewers: Default::default(),
         })
     }
 
     pub fn expire(&mut self) {
         if self.lease <= now() {
+            self.viewers.clear();
             self.host_allowed = false;
             if let Some(host) = &self.host {
                 let _ = host.set_enabled(false);
@@ -66,6 +76,7 @@ impl NativeHostSession {
                     return Err("私网授权已失效".into());
                 }
                 if binding != self.binding {
+                    self.viewers.clear();
                     if let Some(host) = &self.host {
                         host.set_enabled(false)?;
                     }
@@ -74,6 +85,13 @@ impl NativeHostSession {
                     self.invalidate();
                     return Err(error);
                 }
+                for viewer in self.viewers.values() {
+                    if let Err(error) = viewer.bridge.configure_mesh(&profile.to_string()) {
+                        self.invalidate();
+                        return Err(error);
+                    }
+                }
+                self.profile = profile.clone();
                 self.binding = binding;
                 self.lease = lease;
                 self.host_allowed = profile["host_enabled"] == true;
@@ -125,15 +143,78 @@ impl NativeHostSession {
                     host.set_enabled(true)?;
                 }
             }
+            "connect" => {
+                if self.lease <= now() {
+                    return Err("请先取得有效私网授权".into());
+                }
+                let target = request["target"].as_str().ok_or("缺少目标设备")?.to_owned();
+                self.viewers.remove(&target);
+                let viewer = NativeViewer::connect(
+                    &self.directory,
+                    &self.device_name,
+                    &self.profile,
+                    &request,
+                )?;
+                self.viewers.insert(target, viewer);
+            }
+            "disconnect" => {
+                self.viewers.clear();
+            }
+            "close_window" | "start_app" | "input_text" => {
+                let viewer = self.selected_viewer(&request)?;
+                let id = request["window_id"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("无效窗口编号")?;
+                match request["action"].as_str().unwrap_or("") {
+                    "close_window" => viewer.close_window(id),
+                    "start_app" => viewer
+                        .start_app(request["bundle_id"].as_str().ok_or("请选择远端应用")?, id)?,
+                    _ => {
+                        viewer.decoder(id)?;
+                        let text = request["text"]
+                            .as_str()
+                            .filter(|text| text.len() <= 4096)
+                            .ok_or("无效输入文字")?;
+                        if viewer.bridge.send_text_commit(id, text) != 0 {
+                            return Err("文字输入失败".into());
+                        }
+                    }
+                }
+            }
             "status" => {}
-            _ => return Err("Linux 当前只提供被控功能".into()),
+            _ => return Err("不支持的原生远控操作".into()),
         }
         Ok(
             json!({"pid":std::process::id(),"application_shell_created":false,
             "host_running": self.host.as_ref().is_some_and(|host| host.is_running()),
             "host_port": self.host.as_ref().map_or(0, |host| host.active_port()),
-            "host_environment": detect_host_environment(),"sessions":[],"error":""}),
+            "host_environment": detect_host_environment(),"sessions":self.viewers.values().map(NativeViewer::snapshot).collect::<Vec<_>>(),"controller_supported":true,"host_supported":true,"error":""}),
         )
+    }
+
+    fn selected_viewer(&self, input: &Value) -> Result<&NativeViewer, String> {
+        if self.lease <= now() {
+            return Err("远控授权已到期".into());
+        }
+        let viewer = self
+            .viewers
+            .get(input["target"].as_str().ok_or("缺少会话目标")?)
+            .ok_or("远控会话已结束")?;
+        if input["session_id"].as_str() != Some(viewer.session_id.as_str()) {
+            return Err("远控会话已失效".into());
+        }
+        Ok(viewer)
+    }
+
+    pub unsafe fn surface(
+        &mut self,
+        parent: *mut std::ffi::c_void,
+        input: Value,
+    ) -> Result<Value, String> {
+        self.expire();
+        let viewer = self.selected_viewer(&input)?;
+        super::surface::action(viewer, parent, &input)
     }
 }
 
@@ -154,3 +235,6 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cross_machine;

@@ -1,4 +1,6 @@
 mod session;
+mod surface;
+mod viewer;
 use serde_json::{json, Value};
 use session::NativeHostSession;
 use std::{
@@ -19,6 +21,38 @@ struct Handle {
     session: Arc<Mutex<NativeHostSession>>,
     stop: Arc<AtomicBool>,
     timer: Option<thread::JoinHandle<()>>,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hilinka_desktop_surface(
+    handle: *mut c_void,
+    parent: *mut c_void,
+    request: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| -> Result<Value, String> {
+        let handle = (handle as *mut Handle).as_ref().ok_or("无效原生句柄")?;
+        if request.is_null() {
+            return Err("缺少画面请求".into());
+        }
+        let bytes = CStr::from_ptr(request).to_bytes();
+        if bytes.len() > 4096 {
+            return Err("画面请求过大".into());
+        }
+        let request: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        handle
+            .session
+            .lock()
+            .map_err(|_| "原生状态已损坏")?
+            .surface(parent, request)
+    })
+    .unwrap_or_else(|_| Err("原生画面操作异常".into()));
+    owned(
+        match result {
+            Ok(result) => json!({"ok":true,"result":result}),
+            Err(error) => json!({"ok":false,"error":error}),
+        }
+        .to_string(),
+    )
 }
 
 fn owned(value: String) -> *mut c_char {

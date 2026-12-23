@@ -479,3 +479,14 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 ### HiLinka 原生 SDK（fork 接入）
 
 HiLinka fork 支持不依赖 GTK 的 Linux 进程内被控库：`cargo build --locked --release --manifest-path crates/openuu-linux/Cargo.toml --no-default-features --lib`。产物为 `libopenuu_linux.so`，仅使用宿主提供的私网授权，不启动公网发现或独立应用。Linux 被控需要可访问的 X11 或 Wayland 桌面及 GStreamer 运行插件（包含 H.264 编码器）。Windows 提供可挂载的视频和输入表面；`dotnet run --project apps/windows/HiLinkaSurfaceTests -c Release` 验证原生布局与生命周期。桌面权限及跨设备验收需要另行测试。
+
+显式运行 Linux 的 `windows_controller_virtual_desktop` 用例和 `apps/windows/HiLinkaCrossMachineTests` 可验收两台真实机器：Xvfb 采集、QUIC、Windows H.264 解码与渲染像素、X11 鼠标和文字到达、重连、旧会话拒绝与授权到期。参见[测试步骤](docs/hilinka-cross-machine-test.md)。测试使用隔离私网，不能代替已安装 HiLinka 的 Tauri 流程或 Wayland 权限验收。
+
+### HiLinka 跨平台内嵌 SDK
+
+HiLinka 使用自己的账号和私网设备授权，业务界面保持 Tauri/HTML。
+Linux 的 native-sdk feature 增加 GTK3 主控画面、键鼠和输入法；
+Android 提供 H.264 主控与系统 MediaProjection 被控，输入须由用户启用辅助功能；
+iOS 提供 AVSampleBufferDisplayLayer 主控。iOS 系统级被控触控不属于此 SDK 的支持范围。
+手机端视频队列有界，丢帧后等待关键帧，旧连接回调在断开时失效。
+完整客户端验收状态以 HiLinka 集成文档为准；库测试不等同于安装验收。

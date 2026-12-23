@@ -13,6 +13,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["desktop-ui"]
 desktop-ui = ["dep:gtk4", "dep:libadwaita", "dep:ksni"]
+native-sdk = ["dep:gtk3", "dep:gdk-pixbuf3"]
 
 [[bin]]
 name = "openuu"
@@ -54,6 +55,9 @@ libpulse-simple-binding = "2.29"
 # System tray (StatusNotifierItem over D-Bus)
 ksni = { version = "0.2", optional = true }
 gdk-pixbuf = "0.20"
+# 与 Tauri 的 GTK3 宿主共用进程；不引入独立 GTK4 业务窗口。
+gtk3 = { package = "gtk", version = "0.18", optional = true }
+gdk-pixbuf3 = { package = "gdk-pixbuf", version = "0.18", optional = true }
 
 # Utilities & serialization
 async-channel = "2"

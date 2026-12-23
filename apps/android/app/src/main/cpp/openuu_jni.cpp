@@ -307,15 +307,14 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSetAppDirs(
     );
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCreateRuntime(
+static jlong create_runtime(
     JNIEnv *env,
-    jclass /*clazz*/,
     jstring device_name,
-    jobject listener
+    jobject listener,
+    const char *directory
 ) {
     std::string name = jstring_to_utf8(env, device_name);
-    OpenUURuntime *rt = openuu_runtime_create(name.empty() ? "OpenUU-Android" : name.c_str());
+    OpenUURuntime *rt = openuu_runtime_create_with_dir(name.empty() ? "OpenUU-Android" : name.c_str(), directory);
     if (!rt) {
         LOGE("openuu_runtime_create returned null");
         return 0;
@@ -347,6 +346,11 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCreateRuntime(
     openuu_set_audio_callback(rt, cb_on_audio, ctx);
 
     return static_cast<jlong>(entry->id);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCreateRuntime(JNIEnv *env, jclass, jstring name, jobject listener) {
+    return create_runtime(env, name, listener, nullptr);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1188,3 +1192,35 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeAdbExecShellJson(
     return out;
 }
 #endif // OPENUU_PLAY
+
+// HiLinka 使用独立身份目录并在任何网络操作前启用私网模式。
+extern "C" JNIEXPORT jlong JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeCreateMeshRuntime(JNIEnv *env, jclass cls, jstring directory, jstring name, jobject listener) {
+    std::string dir = jstring_to_utf8(env, directory);
+    if (dir.empty()) return 0;
+    jlong handle = create_runtime(env, name, listener, dir.c_str());
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return 0;
+    if (!entry->rt || openuu_mesh_enable(entry->rt) != 0) {
+        Java_ren_onekb_openuu_OpenUUNativeBridge_nativeDestroyRuntime(env, cls, handle);
+        return 0;
+    }
+    openuu_set_client_no_trust(entry->rt, true);
+    return handle;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeConfigureMesh(JNIEnv *env, jclass, jlong handle, jstring profile) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return -1;
+    std::string json = jstring_to_utf8(env, profile);
+    return openuu_mesh_configure(entry->rt, json.c_str());
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeMeshIdentity(JNIEnv *env, jclass, jlong handle) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt) return utf8_to_jstring(env, "{}");
+    char *raw = openuu_mesh_identity_json(entry->rt);
+    jstring result = utf8_to_jstring(env, raw ? raw : "{}");
+    if (raw) openuu_free_string(raw);
+    return result;
+}

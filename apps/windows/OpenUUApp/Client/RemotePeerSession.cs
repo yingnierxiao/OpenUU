@@ -41,6 +41,8 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public long HiLinkaFramesReceived => System.Threading.Interlocked.Read(ref _hilinkaFrames);
     public string Id { get; }
+    /// <summary>每次连接独立编号，避免旧观看窗口在重连后继续注入输入。</summary>
+    internal string HiLinkaSessionId { get; private set; } = "";
     public int SessionIndex { get; }
     public OpenUUBridge Bridge { get; }
     public FastVideoRouter VideoRouter { get; } = new();
@@ -820,6 +822,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         bool? ephemeral = null,
         bool? persistPassword = null)
     {
+        HiLinkaSessionId = Guid.NewGuid().ToString("N");
         string trimmedPassword = (password ?? "").Trim();
         IsEphemeral = ephemeral ?? noTrust;
         PersistPasswordOnConnect = persistPassword ?? (!noTrust && !string.IsNullOrEmpty(trimmedPassword));

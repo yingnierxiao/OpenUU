@@ -1,0 +1,57 @@
+package ren.onekb.openuu
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.widget.FrameLayout
+import org.json.JSONObject
+
+/** 解码与输入均留在原生层，HTML 只提供工具栏和相对布局。 */
+class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long,private val windowId:Int) : TextureView.SurfaceTextureListener {
+    val container=FrameLayout(activity).apply {setBackgroundColor(Color.BLACK)}
+    private val texture=TextureView(activity)
+    private var logicalWidth=1
+    private var logicalHeight=1
+    private var aspect=1f
+    private var output:Surface?=null
+    private var released=false
+    private val decoder=VideoDecoderSurface(onTelemetry={stats->activity.runOnUiThread {
+        if(released)return@runOnUiThread
+        logicalWidth=stats.width.coerceAtLeast(1);logicalHeight=stats.height.coerceAtLeast(1)
+        aspect=stats.actualWidth.coerceAtLeast(1).toFloat()/stats.actualHeight.coerceAtLeast(1)
+        fit()
+    }},onRequestKeyframe={OpenUUNativeBridge.nativeRequestKeyframe(handle,windowId)})
+    init {
+        texture.surfaceTextureListener=this
+        container.addView(texture)
+        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->fit()}
+        texture.setOnTouchListener {view,event->
+            val kind=when(event.actionMasked){MotionEvent.ACTION_DOWN->1;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->2;MotionEvent.ACTION_MOVE->3;else->return@setOnTouchListener false}
+            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,event.x/view.width.coerceAtLeast(1)*logicalWidth,event.y/view.height.coerceAtLeast(1)*logicalHeight,kind,0,1,0)
+            true
+        }
+    }
+    private fun fit() {
+        if(container.width<=0||container.height<=0)return
+        val width=minOf(container.width,(container.height*aspect).toInt()).coerceAtLeast(1)
+        val height=(width/aspect).toInt().coerceAtLeast(1)
+        texture.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.CENTER)
+    }
+    fun layout(rect:JSONObject) {
+        check(!released)
+        val values=listOf("x","y","width","height").map{rect.getDouble(it)}
+        require(values.all{it.isFinite()&&it in 0.0..1.0}&&values[2]>0&&values[3]>0&&values[0]+values[2]<=1.000001&&values[1]+values[3]<=1.000001)
+        val root=activity.findViewById<FrameLayout>(android.R.id.content)
+        if(container.parent==null)root.addView(container)
+        container.layoutParams=FrameLayout.LayoutParams((root.width*values[2]).toInt().coerceAtLeast(1),(root.height*values[3]).toInt().coerceAtLeast(1)).apply{leftMargin=(root.width*values[0]).toInt();topMargin=(root.height*values[1]).toInt()}
+    }
+    fun video(codec:Int,flags:Int,timestamp:Long,width:Int,height:Int,data:ByteArray){decoder.submitFrame(codec,flags,timestamp,width,height,data)}
+    fun release(){if(released)return;released=true;texture.setOnTouchListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
+    override fun onSurfaceTextureAvailable(value:SurfaceTexture,width:Int,height:Int){output=Surface(value);decoder.attachSurface(output!!)}
+    override fun onSurfaceTextureSizeChanged(value:SurfaceTexture,width:Int,height:Int){}
+    override fun onSurfaceTextureUpdated(value:SurfaceTexture){}
+    override fun onSurfaceTextureDestroyed(value:SurfaceTexture):Boolean{decoder.attachSurface(null);output?.release();output=null;return true}
+}
