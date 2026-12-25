@@ -91,7 +91,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 if(viewer!=0L&&peerScope.isNotEmpty()){
                     val peers=next.optJSONArray("peers")?:JSONArray()
                     val scope=HiLinkaRemotePeerIdentity.scope(folder,peers,target)
-                    if(scope!=peerScope)disconnectViewer()
+                    if(scope!=peerScope)disconnectViewer("配对身份已变更或设备已移除")
                 }
                 profile=next;expires=expiry;binding=address
                 if(!next.optBoolean("host_enabled"))stopHost()
@@ -106,7 +106,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             }
             "connect"->{
                 check(expires>System.currentTimeMillis()/1000){"私网授权已到期"}
-                disconnectViewer()
+                disconnectViewer("开始新的出站会话")
                 viewer=OpenUUNativeBridge.nativeCreateMeshRuntime(folder,deviceName,HiLinkaRemoteViewerListener(this,generation))
                 check(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,profile.toString())==0){"私网主控初始化失败"}
                 target=request.getString("target");sessionId=UUID.randomUUID().toString();frames=0;error=""
@@ -114,7 +114,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 viewerSettings=HiLinkaViewerSettings(activity,peerScope)
                 check(OpenUUNativeBridge.nativeConnectSmart(viewer,target,request.getInt("port"),request.getString("access_code"))==0){"远控连接失败"}
             }
-            "disconnect"->disconnectViewer()
+            "disconnect"->disconnectViewer("主控主动断开")
             "close_window","start_app","input_text"->{
                 checkSession(request);val id=request.getInt("window_id")
                 when(request.getString("action")) {
@@ -192,7 +192,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         if(token!=generation)return@post
         status=message
         if(message.startsWith("connected to host:")){connected=true;sendQuality();OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
-        else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer();status=message}
+        else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer("远端连接结束或建立失败");status=message}
     }}
     /** 控制回调统一回主线程，保留光标形状供稍后挂载的窗口使用。 */
     fun viewerControl(token:Long,json:String){main.post {
@@ -244,10 +244,11 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
-    private fun disconnectViewer(){promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    /** 仅在真实会话结束时记录固定原因，不记录身份、挑战、剪贴板或凭据。 */
+    private fun disconnectViewer(reason:String){if(viewer!=0L)android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
     /** 应用进入后台时取消凭据验证，生物识别自身的焦点变化不等于后台。 */
     fun suspendCredentials(){vault.cancel();pendingUnlock=""}
-    private fun invalidate(){expires=0;stopHost();disconnectViewer()}
+    private fun invalidate(){expires=0;stopHost();disconnectViewer("原生授权到期或运行环境失效")}
     fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
     override fun onControl(json:String){val token=generation;main.post {
         if(token!=generation)return@post

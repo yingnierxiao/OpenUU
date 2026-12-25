@@ -14,13 +14,13 @@ class HiLinkaRemoteClipboard(private val activity:Activity,private val allowed:(
     fun enable(value:Boolean){if(enabled==value)return;enabled=value;if(value)clipboard.addPrimaryClipChangedListener(listener)else{clipboard.removePrimaryClipChangedListener(listener);last=""}}
     /** 显式发送或前台事件均拒绝敏感剪贴板、非文本和过长内容。 */
     fun push(){
-        check(enabled&&allowed()){"请先开启剪贴板且解锁远端"}
+        check(activity.hasWindowFocus()&&enabled&&allowed()){"请在前台开启剪贴板且解锁远端"}
         val clip=clipboard.primaryClip?:return
         if(clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
         val text=clip.getItemAt(0).text?.toString()?:return
         if(text.toByteArray(Charsets.UTF_8).size>65_536||text==last)return
         last=text;send(text)
     }
-    /** 原生接收直接写系统剪贴板，正文不进入网页或状态快照。 */
-    fun receive(text:String){if(!enabled||!allowed()||text.toByteArray(Charsets.UTF_8).size>65_536)return;last=text;clipboard.setPrimaryClip(ClipData.newPlainText("HiLinka 远端文字",text))}
+    /** 仅前台原生接收写系统剪贴板，正文不进入网页或状态快照。 */
+    fun receive(text:String){if(!activity.hasWindowFocus()||!enabled||!allowed()||text.toByteArray(Charsets.UTF_8).size>65_536)return;last=text;clipboard.setPrimaryClip(ClipData.newPlainText("HiLinka 远端文字",text))}
 }
