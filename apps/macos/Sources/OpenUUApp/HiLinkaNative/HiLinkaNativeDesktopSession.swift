@@ -11,6 +11,8 @@ final class HiLinkaNativeDesktopSession {
     private var privacyScreen: HiLinkaPrivacyScreen?
     private let catalog = HostAppLibraryCatalog()
     private var capture: MultiWindowCaptureManager?
+    // 客户端在 start_session 之前发送设置；必须保留到采集器创建，避免首帧按原始分辨率发送。
+    private var clientQuality: ClientStreamQualityConfig = .default
     private let generation = HostCaptureGeneration()
     private var viewers: [String: HiLinkaNativeViewer] = [:]
     private let deviceName: String
@@ -146,7 +148,8 @@ final class HiLinkaNativeDesktopSession {
             if let json = event.desktop_json { desktopControl.receive(json) }
         case "stream_quality":
             guard let mode = event.quality_mode.flatMap(StreamQualityMode.init(rawValue:)) else { return }
-            capture?.clientQuality = ClientStreamQualityConfig(mode: mode, maxLongEdge: min(3840, Int(event.max_long_edge ?? 1920)), maxFPS: min(60, Int(event.max_fps ?? 30)), maxBitrateKbps: min(20_000, Int(event.max_bitrate_kbps ?? 6000)), preferHEVC: false, hevcUnsupported: true)
+            clientQuality = ClientStreamQualityConfig(mode: mode, maxLongEdge: min(3840, Int(event.max_long_edge ?? 1920)), maxFPS: min(60, Int(event.max_fps ?? 30)), maxBitrateKbps: min(20_000, Int(event.max_bitrate_kbps ?? 6000)), preferHEVC: false, hevcUnsupported: true)
+            capture?.clientQuality = clientQuality
         case "audio_control": capture?.setAudioPreferences(enabled: event.audio_enabled ?? false, muteHost: event.mute_host ?? false)
         case "list_apps_req":
             let epoch = generation.current
@@ -161,6 +164,7 @@ final class HiLinkaNativeDesktopSession {
             if capture == nil {
                 desktopControl.begin()
                 let manager = MultiWindowCaptureManager()
+                manager.clientQuality = clientQuality
                 let sender = bridge
                 let generation = self.generation
                 let current = generation.current
@@ -191,7 +195,8 @@ final class HiLinkaNativeDesktopSession {
         }
     }
 
-    private func stopCapture() { desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil }
+    /// 结束客户端会话同时清除其画质配置，下一位客户端必须重新提供自己的设置。
+    private func stopCapture() { desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil; clientQuality = .default }
     private func stopHost() { hostRunning = false; bridge.stopHost(); stopCapture() }
     private func disconnect() { for viewer in viewers.values { viewer.disconnect() }; viewers.removeAll() }
     private func checkAuthorization() {
