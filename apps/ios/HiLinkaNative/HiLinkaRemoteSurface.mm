@@ -1,4 +1,5 @@
 #import "HiLinkaRemoteSurface.h"
+#import "HiLinkaRemoteCursor.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <vector>
@@ -12,16 +13,20 @@
     uint16_t _logicalHeight;
     BOOL _waitingKeyframe;
     NSTimeInterval _lastKeyframe;
+    HiLinkaRemoteCursor *_cursor;
+    CGPoint _pointer;
 }
 - (instancetype)init {
     if ((self=[super initWithFrame:CGRectZero])) {
         self.backgroundColor=UIColor.blackColor;
         _display=[AVSampleBufferDisplayLayer layer];_display.videoGravity=AVLayerVideoGravityResizeAspect;
         [self.layer addSublayer:_display];_waitingKeyframe=YES;
+        _pointer=CGPointMake(.5,.5);_cursor=[HiLinkaRemoteCursor new];_cursor.hidden=YES;[self addSubview:_cursor];
     }
     return self;
 }
-- (void)layoutSubviews { [super layoutSubviews];[CATransaction begin];[CATransaction setDisableActions:YES];_display.frame=self.bounds;[CATransaction commit]; }
+/// 解码层与光标使用同一有效视频区域，旋转后按当前尺寸重新布局。
+- (void)layoutSubviews { [super layoutSubviews];[CATransaction begin];[CATransaction setDisableActions:YES];_display.frame=self.bounds;if(_format){CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);_cursor.frame=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);}[CATransaction commit]; }
 - (void)dealloc { if(_format)CFRelease(_format); }
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags width:(uint16_t)width height:(uint16_t)height {
     // 首版协商 H.264，避免不同系统对 HEVC 配置单元支持不一致。
@@ -56,7 +61,10 @@
     if(CMSampleBufferCreateReady(kCFAllocatorDefault,block,_format,1,0,nullptr,1,&size,&buffer)==noErr){
         CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(buffer,YES);
         CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0),kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
-        [_display enqueueSampleBuffer:buffer];CFRelease(buffer);_waitingKeyframe=NO;_logicalWidth=width;_logicalHeight=height;
+        [_display enqueueSampleBuffer:buffer];CFRelease(buffer);_waitingKeyframe=NO;
+        // 协议帧头固定为两倍逻辑尺寸，不能把它直接当作远端鼠标坐标范围。
+        if(_logicalWidth!=width/2||_logicalHeight!=height/2){_logicalWidth=width/2;_logicalHeight=height/2;[self setNeedsLayout];}
+        _cursor.hidden=NO;
     }
     CFRelease(block);
 }
@@ -69,10 +77,22 @@
     CGPoint point=[touches.anyObject locationInView:self];CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);
     CGRect rect=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);
     if(kind==1&&!CGRectContainsPoint(rect,point))return;
-    float x=fminf(_logicalWidth,fmaxf(0,(point.x-rect.origin.x)/rect.size.width*_logicalWidth));
-    float y=fminf(_logicalHeight,fmaxf(0,(point.y-rect.origin.y)/rect.size.height*_logicalHeight));
+    if(rect.size.width<=0||rect.size.height<=0)return;
+    _pointer=CGPointMake(fmin(1,fmax(0,(point.x-rect.origin.x)/rect.size.width)),fmin(1,fmax(0,(point.y-rect.origin.y)/rect.size.height)));_cursor.normalizedPosition=_pointer;
+    float x=_pointer.x*_logicalWidth,y=_pointer.y*_logicalHeight;
     openuu_send_mouse_event(self.runtime,self.windowID,x,y,kind,0,1,0);
 }
+/// 工具栏仅在已解码画面上执行固定操作，不接收外部传入的任意坐标。
+- (void)pointerAction:(NSString *)operation {
+    if(!self.runtime||!_logicalWidth||!_logicalHeight)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"请等待远端画面就绪" userInfo:nil];
+    float x=_pointer.x*_logicalWidth,y=_pointer.y*_logicalHeight;int result=0;
+    if([operation isEqual:@"left_click"]||[operation isEqual:@"right_click"]){uint32_t button=[operation isEqual:@"right_click"]?1:0;int down=openuu_send_mouse_event(self.runtime,self.windowID,x,y,1,button,1,0);int up=openuu_send_mouse_event(self.runtime,self.windowID,x,y,2,button,1,0);result=down?down:up;}
+    else if([operation isEqual:@"scroll_up"]||[operation isEqual:@"scroll_down"])result=openuu_send_scroll_event(self.runtime,self.windowID,x,y,0,[operation isEqual:@"scroll_up"]?120:-120,true,0);
+    else @throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"不支持的鼠标操作" userInfo:nil];
+    if(result!=0)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"鼠标指令发送失败" userInfo:nil];
+}
+/// 远端形状通知与已归一化的位置分别保存。
+- (void)cursorKind:(NSString *)kind {[_cursor setKind:kind];}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:1];}
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:3];}
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:2];}

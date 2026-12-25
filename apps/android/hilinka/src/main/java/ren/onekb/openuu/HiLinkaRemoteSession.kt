@@ -107,7 +107,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                     "close_window"->{closed.add(id);surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
                     "start_app"->{
                         val bundle=request.getString("bundle_id")
-                        check((0 until apps.length()).any{apps.optJSONObject(it)?.optString("bundle_id")==bundle}){"无效远端应用"}
+                        check(bundle==BUNDLE||(0 until apps.length()).any{apps.optJSONObject(it)?.optString("bundle_id")==bundle}){"无效远端应用"}
                         closed.clear();OpenUUNativeBridge.nativeStartRemoteSession(viewer,bundle,0)
                     }
                     "input_text"->{val text=request.getString("text");require(text.length<=4096);OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)}
@@ -123,6 +123,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         when(request.getString("action")) {
             "detach"->surfaces.remove(id)?.release()
             "focus"->{}
+            "pointer"->(surfaces[id]?:error("远端画面尚未挂载")).pointerAction(request.getString("operation"))
             "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id).also{it.cursorKind(cursorKind)}}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
             else->error("不支持的画面操作")
         }

@@ -18,12 +18,14 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private var aspect=1f
     private var output:Surface?=null
     private var released=false
+    private var hasFrame=false
     private var lastRect:JSONObject?=null
     private var viewport:android.webkit.WebView?=null
     private val viewportChanged=android.view.View.OnLayoutChangeListener {_,_,_,_,_,_,_,_,_->lastRect?.let{layout(it)}}
     private val decoder=VideoDecoderSurface(onTelemetry={stats->activity.runOnUiThread {
         if(released)return@runOnUiThread
         pointer.reportedSize(stats.width,stats.height)
+        hasFrame=true
         aspect=stats.actualWidth.coerceAtLeast(1).toFloat()/stats.actualHeight.coerceAtLeast(1)
         fit()
     }},onRequestKeyframe={OpenUUNativeBridge.nativeRequestKeyframe(handle,windowId)})
@@ -58,6 +60,20 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     }
     /** 将主线程收到的远端光标形状应用到当前覆盖层。 */
     fun cursorKind(kind:String){cursor.setKind(kind)}
+    /** 工具栏只提供固定按钮和滚轮操作，始终使用当前原生光标的远端位置。 */
+    fun pointerAction(operation:String) {
+        check(!released&&hasFrame){"请等待远端画面就绪"}
+        when(operation) {
+            "left_click","right_click"->{
+                val button=if(operation=="right_click")1 else 0
+                val down=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,1,button,1,0)
+                val up=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,2,button,1,0)
+                check(down==0&&up==0){"鼠标指令发送失败"}
+            }
+            "scroll_up","scroll_down"->check(OpenUUNativeBridge.nativeSendScrollEvent(handle,windowId,pointer.remoteX,pointer.remoteY,0f,if(operation=="scroll_up")120f else -120f,true,0)==0){"滚轮指令发送失败"}
+            else->error("不支持的鼠标操作")
+        }
+    }
     fun layout(rect:JSONObject) {
         check(!released)
         val values=listOf("x","y","width","height").map{rect.getDouble(it)}
