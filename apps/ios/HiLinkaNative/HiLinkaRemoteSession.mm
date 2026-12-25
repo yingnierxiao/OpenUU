@@ -62,14 +62,14 @@
         if(_binding&&![_binding isEqual:binding])[self invalidate];
         NSData *data=[NSJSONSerialization dataWithJSONObject:profile options:0 error:nil];NSString *json=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
         if(openuu_mesh_configure(_runtime,json.UTF8String)!=0){[self invalidate];@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"私网授权已失效" userInfo:nil];}
-        if(_connected){NSDictionary *peer=nil;for(NSDictionary *item in profile[@"peers"])if([item[@"ip"] isEqual:_target]&&[item[@"allow_control"] boolValue])peer=item;NSString *scope=peer?[NSString stringWithFormat:@"%@|%@|%@|%@",_folder,peer[@"device_id"],peer[@"public_key"],peer[@"certificate_fingerprint"]]:nil;if(![scope isEqual:_peerScope])[self disconnect];}
+        // allow_control 授权对方控制本机；出站会话只复核配对身份，不能混用权限方向。
+        if(_connected){NSString *scope=[self peerScopeForProfile:profile target:_target];if(![scope isEqual:_peerScope])[self disconnect];}
         _profile=profile;_binding=binding;_expires=[profile[@"lease_expires_at"] doubleValue];
     }else if([action isEqual:@"connect"]){
         if(_expires<=NSDate.date.timeIntervalSince1970)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"私网授权已到期" userInfo:nil];
         [self disconnect];_target=request[@"target"];_sessionID=NSUUID.UUID.UUIDString;_frames=0;
-        NSDictionary *peer=nil;for(NSDictionary *item in _profile[@"peers"])if([item[@"ip"] isEqual:_target])peer=item;
-        if(!peer)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"目标设备尚未配对" userInfo:nil];
-        _peerScope=[NSString stringWithFormat:@"%@|%@|%@|%@",_folder,peer[@"device_id"],peer[@"public_key"],peer[@"certificate_fingerprint"]];
+        _peerScope=[self peerScopeForProfile:_profile target:_target];
+        if(!_peerScope)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"目标设备尚未配对或身份不唯一" userInfo:nil];
         NSDictionary *saved=[NSUserDefaults.standardUserDefaults dictionaryForKey:[@"hilinka.remote.settings." stringByAppendingString:_peerScope]];
         _settings=saved?:@{@"input_mode":@"touch",@"cursor":@YES,@"show_buttons":@YES,@"quality":@2,@"fps":@30,@"resolution":@1920};
         _cursorKind=@"arrow";_callbacks=[[HiLinkaRemoteCallback alloc]initWithSession:self];
@@ -89,6 +89,16 @@
     }else if([action isEqual:@"desktop_control"]){[self requireSession:request];[self desktopAction:request];}
     else if(![action isEqual:@"status"])@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"不支持的原生操作" userInfo:nil];
     return @{@"controller_supported":@YES,@"host_supported":@NO,@"host_running":@NO,@"sessions":_sessionID?@[@{@"target":_target,@"session_id":_sessionID,@"name":_target,@"connected":@(_connected),@"status":_status,@"frames_received":@(_frames),@"apps":_apps,@"settings":_settings,@"desktop":[self publicDesktop],@"windows":_windows.allValues}]:@[],@"error":@""};
+}
+/// 只接受唯一地址及完整配对身份，设备移除和身份替换都会撤销出站会话。
+- (NSString *)peerScopeForProfile:(NSDictionary *)profile target:(NSString *)target {
+    NSString *scope=nil;
+    for(NSDictionary *peer in profile[@"peers"]){
+        if(![peer[@"ip"] isEqual:target])continue;
+        if(scope||![peer[@"device_id"] length]||![peer[@"public_key"] length]||![peer[@"certificate_fingerprint"] length])return nil;
+        scope=[NSString stringWithFormat:@"%@|%@|%@|%@",_folder,peer[@"device_id"],peer[@"public_key"],peer[@"certificate_fingerprint"]];
+    }
+    return scope;
 }
 - (NSDictionary *)surface:(NSDictionary *)request parent:(UIView *)parent {
     [self requireSession:request];NSNumber *window=request[@"window_id"];NSString *action=request[@"action"];

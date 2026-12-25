@@ -90,8 +90,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 if(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,next.toString())!=0){invalidate();error("远控授权已撤销")}
                 if(viewer!=0L&&peerScope.isNotEmpty()){
                     val peers=next.optJSONArray("peers")?:JSONArray()
-                    val peer=(0 until peers.length()).map{peers.getJSONObject(it)}.singleOrNull{it.optString("ip")==target&&it.optBoolean("allow_control")}
-                    val scope=peer?.let{folder+"|"+it.getString("device_id")+"|"+it.getString("public_key")+"|"+it.getString("certificate_fingerprint")}
+                    val scope=HiLinkaRemotePeerIdentity.scope(folder,peers,target)
                     if(scope!=peerScope)disconnectViewer()
                 }
                 profile=next;expires=expiry;binding=address
@@ -111,8 +110,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 viewer=OpenUUNativeBridge.nativeCreateMeshRuntime(folder,deviceName,HiLinkaRemoteViewerListener(this,generation))
                 check(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,profile.toString())==0){"私网主控初始化失败"}
                 target=request.getString("target");sessionId=UUID.randomUUID().toString();frames=0;error=""
-                val peer=(0 until profile.getJSONArray("peers").length()).map{profile.getJSONArray("peers").getJSONObject(it)}.singleOrNull{it.optString("ip")==target}?:error("目标设备尚未配对")
-                peerScope=folder+"|"+peer.getString("device_id")+"|"+peer.getString("public_key")+"|"+peer.getString("certificate_fingerprint")
+                peerScope=HiLinkaRemotePeerIdentity.scope(folder,profile.getJSONArray("peers"),target)?:error("目标设备尚未配对或身份不唯一")
                 viewerSettings=HiLinkaViewerSettings(activity,peerScope)
                 check(OpenUUNativeBridge.nativeConnectSmart(viewer,target,request.getInt("port"),request.getString("access_code"))==0){"远控连接失败"}
             }
