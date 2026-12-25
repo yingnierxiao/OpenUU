@@ -50,6 +50,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private var error=""
     private var status=""
     private var frames=0L
+    private var cursorKind="arrow"
     private var apps=JSONArray()
     private val windows=linkedMapOf<Int,JSONObject>()
     private val closed=HashSet<Int>()
@@ -122,7 +123,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         when(request.getString("action")) {
             "detach"->surfaces.remove(id)?.release()
             "focus"->{}
-            "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id)}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
+            "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id).also{it.cursorKind(cursorKind)}}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
             else->error("不支持的画面操作")
         }
         return JSONObject().put("attached",surfaces.containsKey(id))
@@ -137,7 +138,18 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         if(message.startsWith("connected to host:")){connected=true;OpenUUNativeBridge.nativeSendStreamQuality(viewer,2,1920,30,6000,false,true);OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
         else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer();status=message}
     }}
-    fun viewerControl(token:Long,json:String){main.post {if(token!=generation)return@post;val event=runCatching{JSONObject(json)}.getOrNull()?:return@post;if(event.optString("type")=="list_apps_resp")apps=event.optJSONArray("apps")?:JSONArray()}}
+    /** 控制回调统一回主线程，保留光标形状供稍后挂载的窗口使用。 */
+    fun viewerControl(token:Long,json:String){main.post {
+        if(token!=generation)return@post
+        val event=runCatching{JSONObject(json)}.getOrNull()?:return@post
+        when(event.optString("type")) {
+            "list_apps_resp"->apps=event.optJSONArray("apps")?:JSONArray()
+            "cursor","cursor_update"->{
+                cursorKind=event.optString("kind").ifBlank{"arrow"}
+                for(surface in surfaces.values)surface.cursorKind(cursorKind)
+            }
+        }
+    }}
     fun viewerVideo(token:Long,codec:Int,flags:Int,id:Int,ts:Long,w:Int,h:Int,data:ByteArray){
         if(token!=generation||data.size>4*1024*1024)return
         val gate=frameGate
@@ -169,7 +181,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
-    private fun disconnectViewer(){generation++;frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    private fun disconnectViewer(){generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
     private fun invalidate(){expires=0;stopHost();disconnectViewer()}
     fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
     override fun onControl(json:String){val token=generation;main.post {
