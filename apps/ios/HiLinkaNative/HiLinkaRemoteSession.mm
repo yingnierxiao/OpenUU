@@ -16,6 +16,7 @@
     NSString *_folder;
     NSString *_peerScope;
     NSString *_pendingUnlock;
+    BOOL _promptedForLock;
     NSString *_lastClipboard;
     NSInteger _pasteboardChange;
     HiLinkaRemoteCallback *_callbacks;
@@ -99,7 +100,7 @@
         if(!parent||!_windows[window]||!isfinite(x)||!isfinite(y)||!isfinite(w)||!isfinite(h)||x<0||y<0||w<=0||h<=0||x+w>1.000001||y+h>1.000001)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效画面区域" userInfo:nil];
         HiLinkaRemoteSurface *view=_surfaces[window];if(!view){view=[HiLinkaRemoteSurface new];view.runtime=_runtime;view.windowID=window.unsignedIntValue;[view cursorKind:_cursorKind];[view configure:_settings];_surfaces[window]=view;[parent addSubview:view];openuu_request_keyframe(_runtime,window.unsignedIntValue);}
         view.frame=CGRectMake(x*parent.bounds.size.width,y*parent.bounds.size.height,w*parent.bounds.size.width,h*parent.bounds.size.height);
-    }return @{@"attached":@(_surfaces[window]!=nil)};
+    }[self maybeAutoUnlock];return @{@"attached":@(_surfaces[window]!=nil)};
 }
 - (void)status:(NSString *)message {
     if(_destroyed)return;_status=message;
@@ -112,14 +113,14 @@
         NSData *data=[event[@"desktop_json"] dataUsingEncoding:NSUTF8StringEncoding];NSDictionary *next=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;if(![next isKindOfClass:NSDictionary.class])return;
         if([next[@"action"] isEqual:@"clipboard"]){if([_desktop[@"clipboard"] boolValue]&&[_desktop[@"locked"] isEqual:@NO]&&[next[@"text"] lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=65536){_lastClipboard=next[@"text"];UIPasteboard.generalPasteboard.string=_lastClipboard;_pasteboardChange=UIPasteboard.generalPasteboard.changeCount;}return;}
         if(![_desktop[@"challenge"] isEqual:next[@"challenge"]]||![_desktop[@"user"] isEqual:next[@"user"]]||![next[@"locked"] boolValue])[_vault cancel];
-        _desktop=next;
-        if(_pendingUnlock&&[next[@"request_id"] isEqual:_pendingUnlock]){_pendingUnlock=nil;[self unlock];}return;
+        _desktop=next;if([next[@"locked"] isEqual:@NO])_promptedForLock=NO;
+        if(_pendingUnlock&&[next[@"request_id"] isEqual:_pendingUnlock]){_pendingUnlock=nil;[self unlock];}else [self maybeAutoUnlock];return;
     }
 if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([event[@"type"] isEqual:@"cursor"]||[event[@"type"] isEqual:@"cursor_update"]){_cursorKind=event[@"kind"]?:@"arrow";for(HiLinkaRemoteSurface *view in _surfaces.allValues)[view cursorKind:_cursorKind];}}
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags window:(uint32_t)window width:(uint16_t)width height:(uint16_t)height {
     if(!_connected||_destroyed||[_closed containsObject:@(window)]||(!_windows[@(window)]&&_windows.count>=32))return;_frames++;NSNumber *key=@(window);_windows[key]=@{@"window_id":key,@"title":_target,@"width":@(width),@"height":@(height)};[_surfaces[key] video:packet codec:codec flags:flags width:width height:height];
 }
-- (void)disconnect { [_vault cancel];_pendingUnlock=nil;_desktop=@{};_lastClipboard=nil; [_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];[_closed removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
+- (void)disconnect { _promptedForLock=NO;[_vault cancel];_pendingUnlock=nil;_desktop=@{};_lastClipboard=nil; [_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];[_closed removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
 - (BOOL)accepts:(HiLinkaRemoteCallback *)callback { return !_destroyed&&_expires>NSDate.date.timeIntervalSince1970&&callback==_callbacks; }
 - (void)callbackStatus:(NSString *)message from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self status:message]; }
 - (void)callbackControl:(NSDictionary *)event from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self control:event]; }
@@ -146,10 +147,16 @@ if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([even
 /// 网页仅选择操作，系统密码和剪贴板只在原生读取。
 - (void)desktopAction:(NSDictionary *)request {
     NSString *operation=request[@"operation"];
-    if([operation isEqual:@"unlock"]){[_vault cancel];_pendingUnlock=NSUUID.UUID.UUIDString;[self sendDesktop:@{@"action":@"status",@"request_id":_pendingUnlock}];}
+    if([operation isEqual:@"unlock"]){_promptedForLock=YES;[_vault cancel];_pendingUnlock=NSUUID.UUID.UUIDString;[self sendDesktop:@{@"action":@"status",@"request_id":_pendingUnlock}];}
     else if([operation isEqual:@"forget_credential"]){[_vault forget:[_peerScope stringByAppendingFormat:@"|%@",_desktop[@"user"]]];}
     else if([operation isEqual:@"clipboard_push"]){if([_desktop[@"clipboard"] boolValue]&&[_desktop[@"locked"] isEqual:@NO]){NSString *text=UIPasteboard.generalPasteboard.string;if(text&&[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=65536)[self sendDesktop:@{@"action":@"clipboard_push",@"text":text}];}}
     else if([@[@"status",@"lock",@"lock_on_exit",@"clipboard",@"clipboard_pull",@"mute",@"privacy"] containsObject:operation]){[self sendDesktop:@{@"action":operation,@"enabled":@([request[@"enabled"] boolValue]),@"request_id":NSUUID.UUID.UUIDString}];}
+}
+/// 每个锁屏周期自动提示一次，取消和失败后必须由用户主动再次触发。
+- (void)maybeAutoUnlock {
+    if(!_promptedForLock&&!_pendingUnlock&&_connected&&_surfaces.count&&UIApplication.sharedApplication.applicationState==UIApplicationStateActive&&[_desktop[@"locked"] boolValue]&&[_desktop[@"unlock_supported"] boolValue]){
+        _promptedForLock=YES;[self desktopAction:@{@"operation":@"unlock"}];
+    }
 }
 /// 单次挑战与当前已验证身份、登录用户、连接实例共同约束生物识别回调。
 - (void)unlock {

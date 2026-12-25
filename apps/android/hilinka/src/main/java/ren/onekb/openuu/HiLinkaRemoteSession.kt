@@ -60,6 +60,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private var desktop=JSONObject()
     private var peerScope=""
     private var pendingUnlock=""
+    private var promptedForLock=false
     private val clipboard=HiLinkaRemoteClipboard(activity,{connected&&desktop.optBoolean("clipboard")&&desktop.has("locked")&&!desktop.optBoolean("locked")},{text->sendDesktop(JSONObject().put("action","clipboard_push").put("text",text))},{message->status=message})
     private val folder=directory
     private val deviceName=name
@@ -144,6 +145,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id).also{it.cursorKind(cursorKind);viewerSettings?.snapshot()?.let(it::configure)}}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
             else->error("不支持的画面操作")
         }
+        maybeAutoUnlock()
         return JSONObject().put("attached",surfaces.containsKey(id))
     }
     /** 网页只能读取安全状态白名单，挑战、用户标识和剪贴板正文只留在原生。 */
@@ -158,11 +160,17 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     /** 只接受明确的原生操作名称，网页不得提交密码、目标或剪贴板正文。 */
     private fun desktopAction(operation:String,enabled:Boolean){
         when(operation){
-            "unlock"->{vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
+            "unlock"->{promptedForLock=true;vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
             "forget_credential"->{vault.forget(peerScope+"|"+desktop.optString("user"));status="已删除本机保存的密码"}
             "clipboard_push"->clipboard.push()
             "status","lock","lock_on_exit","clipboard","clipboard_pull","mute","privacy"->sendDesktop(JSONObject().put("action",operation).put("enabled",enabled).put("request_id",UUID.randomUUID().toString()))
             else->error("不支持的桌面操作")
+        }
+    }
+    /** 每次锁屏仅自动提示一次；用户取消后只允许主动点按钮重试，避免反复验证和锁定账号。 */
+    private fun maybeAutoUnlock(){
+        if(!promptedForLock&&pendingUnlock.isEmpty()&&connected&&surfaces.isNotEmpty()&&activity.hasWindowFocus()&&desktop.optBoolean("locked")&&desktop.optBoolean("unlock_supported")){
+            promptedForLock=true;desktopAction("unlock",false)
         }
     }
     /** 密码仅在系统认证回调中生成消息，发送前重新复核代际、用户、锁屏和挑战。 */
@@ -197,8 +205,8 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 val next=runCatching{JSONObject(event.getString("desktop_json"))}.getOrNull()?:return@post
                 if(next.optString("action")=="clipboard"){clipboard.receive(next.optString("text"));return@post}
                 if(desktop.optString("challenge")!=next.optString("challenge")||desktop.optString("user")!=next.optString("user")||!next.optBoolean("locked"))vault.cancel()
-                desktop=next;clipboard.enable(next.optBoolean("clipboard"))
-                if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}
+                desktop=next;if(next.has("locked")&&!next.optBoolean("locked"))promptedForLock=false;clipboard.enable(next.optBoolean("clipboard"))
+                if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}else maybeAutoUnlock()
             }
             "list_apps_resp"->apps=event.optJSONArray("apps")?:JSONArray()
             "cursor","cursor_update"->{
@@ -238,7 +246,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
-    private fun disconnectViewer(){vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    private fun disconnectViewer(){promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
     /** 应用进入后台时取消凭据验证，生物识别自身的焦点变化不等于后台。 */
     fun suspendCredentials(){vault.cancel();pendingUnlock=""}
     private fun invalidate(){expires=0;stopHost();disconnectViewer()}

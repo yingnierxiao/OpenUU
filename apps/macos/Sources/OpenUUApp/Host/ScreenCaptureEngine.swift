@@ -308,6 +308,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var encodedHeight: UInt16 = 0
     private var forceNextKeyframe = true
     private var desktopDisplay: SCDisplay?
+    private var desktopExcludesInputHUDs = true
     private var currentFilter: SCContentFilter?
     private var currentConfig: SCStreamConfiguration?
     private var updatingConfig = false
@@ -763,8 +764,18 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func setDesktopExclusions(_ ids: [CGWindowID]) async throws {
         guard let display = desktopDisplay, let stream else { throw NSError(domain: "HiLinkaPrivacy", code: 2) }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        let windows = content.windows.filter { ids.contains($0.windowID) }
-        guard windows.count == ids.count else { throw NSError(domain: "HiLinkaPrivacy", code: 3) }
+        let privacyWindows = content.windows.filter { ids.contains($0.windowID) }
+        guard privacyWindows.count == ids.count else { throw NSError(domain: "HiLinkaPrivacy", code: 3) }
+        // 更新隐私遮罩时保留桌面采集原有的输入法浮层过滤规则。
+        let windows = content.windows.filter { window in
+            if ids.contains(window.windowID) { return true }
+            guard desktopExcludesInputHUDs else { return false }
+            let bundleID = (window.owningApplication?.bundleIdentifier ?? "").lowercased()
+            return bundleID.contains("cursoruiviewservice") ||
+                bundleID == "com.apple.textinputswitcher" ||
+                bundleID == "com.apple.textinputmenuagent" ||
+                bundleID.contains(".inputmethod.")
+        }
         let filter = SCContentFilter(display: display, excludingWindows: windows)
         try await stream.updateContentFilter(filter)
         currentFilter = filter
@@ -797,6 +808,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
             excludedWindows.append(contentsOf: privacy)
         }
         desktopDisplay = display
+        desktopExcludesInputHUDs = excludeInputHUDs
         let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
         let filterScale = CGFloat(max(1.0, filter.pointPixelScale))
 
