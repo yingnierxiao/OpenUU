@@ -16,7 +16,7 @@
 - (NSMutableDictionary *)query:(NSString *)scope {return [@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"com.hilinka.remote.password",(__bridge id)kSecAttrAccount:[self identifier:scope]} mutableCopy];}
 /// 读取属性不会解密密码，也不会将任何凭据放入快照。
 - (BOOL)saved:(NSString *)scope {
-    NSMutableDictionary *query=[self query:scope];query[(__bridge id)kSecReturnAttributes]=@YES;query[(__bridge id)kSecUseAuthenticationUI]=(__bridge id)kSecUseAuthenticationUIFail;
+    NSMutableDictionary *query=[self query:scope];query[(__bridge id)kSecReturnAttributes]=@YES;LAContext *context=[LAContext new];context.interactionNotAllowed=YES;query[(__bridge id)kSecUseAuthenticationContext]=context;
     OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,NULL);return status==errSecSuccess||status==errSecInteractionNotAllowed;
 }
 /// 删除当前设备和登录用户的条目，同时取消未完成的验证。
@@ -31,7 +31,7 @@
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,28*NSEC_PER_SEC),dispatch_get_main_queue(),^{HiLinkaRemoteCredentialVault *owner=weak;if(owner&&owner->_generation==token)[owner cancel];});
     if([self saved:scope]){
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            NSMutableDictionary *query=[self query:scope];query[(__bridge id)kSecReturnData]=@YES;query[(__bridge id)kSecUseAuthenticationContext]=context;query[(__bridge id)kSecUseOperationPrompt]=@"验证后解锁当前远端设备";
+            NSMutableDictionary *query=[self query:scope];query[(__bridge id)kSecReturnData]=@YES;query[(__bridge id)kSecUseAuthenticationContext]=context;context.localizedReason=@"验证后解锁当前远端设备";
             CFTypeRef raw=NULL;OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&raw);NSData *value=CFBridgingRelease(raw);
             dispatch_async(dispatch_get_main_queue(),^{
                 if(token!=self->_generation||!valid())return;

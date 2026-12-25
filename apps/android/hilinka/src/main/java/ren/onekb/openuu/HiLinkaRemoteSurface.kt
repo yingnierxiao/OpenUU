@@ -24,6 +24,8 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private var downY=0f
     private var downAt=0L
     private var moved=false
+    private var touching=false
+    private val longPress=Runnable {if(relative&&touching&&!moved&&!released){pressed=true;sendPointer(1)}}
     private val touchSlop=android.view.ViewConfiguration.get(activity).scaledTouchSlop
     private var aspect=1f
     private var output:Surface?=null
@@ -48,7 +50,8 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
             if(released||!hasFrame)return@setOnTouchListener false
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN->{
-                    touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false
+                    touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false;touching=true
+                    if(relative)texture.postDelayed(longPress,android.view.ViewConfiguration.getLongPressTimeout().toLong())
                     if(!relative){pointer.move(event.x,event.y,view.width,view.height);pressed=true;sendPointer(1)}
                 }
                 MotionEvent.ACTION_POINTER_DOWN->{releasePointer();moved=true}
@@ -60,7 +63,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
                     sendPointer(if(pressed)3 else 0)
                 }
                 MotionEvent.ACTION_UP->{
-                    if(relative&&!moved&&event.eventTime-downAt<500)pointerAction("left_click")
+                    if(relative&&!pressed&&!moved&&event.eventTime-downAt<500)pointerAction("left_click")
                     releasePointer()
                 }
                 MotionEvent.ACTION_CANCEL->releasePointer()
@@ -76,7 +79,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         }
     }
     /** 切换模式或窗口失去焦点时先释放鼠标，避免远端一直处于拖拽状态。 */
-    fun releasePointer(){if(pressed){pressed=false;sendPointer(2)}}
+    fun releasePointer(){texture.removeCallbacks(longPress);touching=false;moved=true;if(pressed){pressed=false;sendPointer(2)}}
     /** 统一使用当前逻辑坐标发送事件。 */
     private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)}
     /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */

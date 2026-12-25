@@ -21,6 +21,8 @@
     BOOL _relative;
     BOOL _pressed;
     BOOL _moved;
+    BOOL _touching;
+    NSUInteger _touchGeneration;
     BOOL _cursorVisible;
 }
 - (instancetype)init {
@@ -86,13 +88,18 @@
     CGRect rect=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);
     if(kind==1&&!CGRectContainsPoint(rect,point))return;
     if(rect.size.width<=0||rect.size.height<=0)return;
-    if(kind==1){_touchStart=point;_touchLast=point;_touchTime=NSProcessInfo.processInfo.systemUptime;_moved=NO;}
+    if(kind==1){
+        _touchStart=point;_touchLast=point;_touchTime=NSProcessInfo.processInfo.systemUptime;_moved=NO;_touching=YES;NSUInteger token=++_touchGeneration;
+        if(_relative){__weak HiLinkaRemoteSurface *weak=self;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/2),dispatch_get_main_queue(),^{
+            HiLinkaRemoteSurface *view=weak;if(view&&view->_touchGeneration==token&&view->_touching&&!view->_moved&&view.runtime){view->_pressed=YES;openuu_send_mouse_event(view.runtime,view.windowID,view->_pointer.x*view->_logicalWidth,view->_pointer.y*view->_logicalHeight,1,0,1,0);}
+        });}
+    }
     if(kind==3&&(fabs(point.x-_touchStart.x)>6||fabs(point.y-_touchStart.y)>6))_moved=YES;
     if(_relative){
         if(kind==3)_pointer=CGPointMake(fmin(1,fmax(0,_pointer.x+(point.x-_touchLast.x)/rect.size.width)),fmin(1,fmax(0,_pointer.y+(point.y-_touchLast.y)/rect.size.height)));
-        if(kind==2){if(!_moved&&NSProcessInfo.processInfo.systemUptime-_touchTime<.5)[self pointerAction:@"left_click"];[self releasePointer];return;}
+        if(kind==2){if(!_pressed&&!_moved&&NSProcessInfo.processInfo.systemUptime-_touchTime<.5)[self pointerAction:@"left_click"];[self releasePointer];return;}
         if(kind==1)return;
-        kind=0;
+        kind=_pressed?3:0;
     }else{
         _pointer=CGPointMake(fmin(1,fmax(0,(point.x-rect.origin.x)/rect.size.width)),fmin(1,fmax(0,(point.y-rect.origin.y)/rect.size.height)));
         if(kind==1)_pressed=YES;if(kind==2)_pressed=NO;
@@ -101,7 +108,7 @@
     openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,kind,0,1,0);
 }
 /// 配置和旋转、取消均释放可能按下的鼠标。
-- (void)releasePointer {if(_pressed&&self.runtime)openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,2,0,1,0);_pressed=NO;_moved=YES;}
+- (void)releasePointer {_touchGeneration++;_touching=NO;if(_pressed&&self.runtime)openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,2,0,1,0);_pressed=NO;_moved=YES;}
 /// 光标显隐不改变触控坐标和相对指针的位置。
 - (void)configure:(NSDictionary *)settings {[self releasePointer];_relative=[settings[@"input_mode"] isEqual:@"pointer"];_cursorVisible=[settings[@"cursor"] boolValue];_cursor.hidden=!_cursorVisible;}
 /// 工具栏仅在已解码画面上执行固定操作，不接收外部传入的任意坐标。

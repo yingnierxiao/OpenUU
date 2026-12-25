@@ -25,7 +25,13 @@ final class HiLinkaHostDesktopControl {
     private func locked() -> Bool? {
         guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
               let uid = state[kCGSessionUserIDKey as String] as? NSNumber, uid.uint32Value == getuid() else { return nil }
-        return state["CGSSessionScreenIsLocked"] as? Bool
+        if let value = state["CGSSessionScreenIsLocked"] as? Bool { return value }
+        // 本机实测：锁定时存在值为 true 的键，解锁时系统移除该键。
+        // 仅已完成登录且仍在前台控制台的同一用户可判为解锁；快速用户切换等情况保持 unknown。
+        guard state[kCGSessionOnConsoleKey as String] as? Bool == true,
+              state["kCGSessionLoginDoneKey"] as? Bool == true,
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow" else { return nil }
+        return false
     }
 
     /// 只有 loginwindow 当前聚焦且可写的安全字段才可接收一次性凭据。
@@ -68,6 +74,7 @@ final class HiLinkaHostDesktopControl {
         switch action {
         case "status":
             if secureField() != nil { _ = challenge.issue(user: NSUserName(), now: ProcessInfo.processInfo.systemUptime) }
+            reply(request, "", ok: true); return
         case "unlock":
             let valid = challenge.consume(value: input["challenge"] as? String ?? "", user: input["user"] as? String ?? "", now: ProcessInfo.processInfo.systemUptime)
             guard valid, let field = secureField(), let secret = input["secret"] as? String, !secret.isEmpty, secret.utf8.count <= 1024 else { reply(request, "锁屏状态或解锁授权已变化，请重新验证", ok: false); return }
