@@ -1224,3 +1224,15 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeMeshIdentity(JNIEnv *env, jclass,
     if (raw) openuu_free_string(raw);
     return result;
 }
+
+// 原生专用桌面消息，JNI 不输出内容或错误中的秘密。
+extern "C" JNIEXPORT jint JNICALL
+Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendDesktopCommand(JNIEnv *env, jclass, jlong handle, jstring json) {
+    auto entry = lookup_entry(static_cast<uint64_t>(handle));
+    if (!entry || !entry->rt || !json) return -1;
+    const char *value = env->GetStringUTFChars(json, nullptr);
+    if (!value) return -1;
+    int result = openuu_send_desktop_command(entry->rt, value);
+    env->ReleaseStringUTFChars(json, value);
+    return result;
+}

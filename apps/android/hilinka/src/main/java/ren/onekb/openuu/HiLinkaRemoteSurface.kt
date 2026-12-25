@@ -15,6 +15,16 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private val texture=TextureView(activity)
     private val pointer=HiLinkaRemotePointer()
     private val cursor=HiLinkaRemoteCursor(activity,pointer)
+    private var relative=false
+    private var cursorVisible=true
+    private var pressed=false
+    private var touchX=0f
+    private var touchY=0f
+    private var downX=0f
+    private var downY=0f
+    private var downAt=0L
+    private var moved=false
+    private val touchSlop=android.view.ViewConfiguration.get(activity).scaledTouchSlop
     private var aspect=1f
     private var output:Surface?=null
     private var released=false
@@ -33,13 +43,30 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         texture.surfaceTextureListener=this
         container.addView(texture)
         container.addView(cursor)
-        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->fit()}
+        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->releasePointer();fit()}
         texture.setOnTouchListener {view,event->
-            val kind=when(event.actionMasked){MotionEvent.ACTION_DOWN->1;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->2;MotionEvent.ACTION_MOVE->3;else->return@setOnTouchListener false}
-            if(!pointer.move(event.x,event.y,view.width,view.height))return@setOnTouchListener false
-            cursor.invalidate()
-            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)
-            true
+            if(released||!hasFrame)return@setOnTouchListener false
+            when(event.actionMasked) {
+                MotionEvent.ACTION_DOWN->{
+                    touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false
+                    if(!relative){pointer.move(event.x,event.y,view.width,view.height);pressed=true;sendPointer(1)}
+                }
+                MotionEvent.ACTION_POINTER_DOWN->{releasePointer();moved=true}
+                MotionEvent.ACTION_MOVE->{
+                    if(event.pointerCount!=1){releasePointer();return@setOnTouchListener true}
+                    if(kotlin.math.abs(event.x-downX)>touchSlop||kotlin.math.abs(event.y-downY)>touchSlop)moved=true
+                    if(relative)pointer.moveRelative(event.x-touchX,event.y-touchY,view.width,view.height) else pointer.move(event.x,event.y,view.width,view.height)
+                    touchX=event.x;touchY=event.y
+                    sendPointer(if(pressed)3 else 0)
+                }
+                MotionEvent.ACTION_UP->{
+                    if(relative&&!moved&&event.eventTime-downAt<500)pointerAction("left_click")
+                    releasePointer()
+                }
+                MotionEvent.ACTION_CANCEL->releasePointer()
+                else->return@setOnTouchListener true
+            }
+            cursor.invalidate();true
         }
         texture.setOnHoverListener {view,event->
             if(event.actionMasked!=MotionEvent.ACTION_HOVER_MOVE||!pointer.move(event.x,event.y,view.width,view.height))return@setOnHoverListener false
@@ -48,6 +75,12 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
             true
         }
     }
+    /** 切换模式或窗口失去焦点时先释放鼠标，避免远端一直处于拖拽状态。 */
+    fun releasePointer(){if(pressed){pressed=false;sendPointer(2)}}
+    /** 统一使用当前逻辑坐标发送事件。 */
+    private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)}
+    /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */
+    fun configure(settings:JSONObject){releasePointer();relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
     /** 纹理和光标共享相同的有效视频区域，黑边不参与输入坐标计算。 */
     private fun fit() {
         if(container.width<=0||container.height<=0)return
@@ -97,7 +130,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         return null
     }
     fun video(codec:Int,flags:Int,timestamp:Long,width:Int,height:Int,data:ByteArray){decoder.submitFrame(codec,flags,timestamp,width,height,data)}
-    fun release(){if(released)return;released=true;viewport?.removeOnLayoutChangeListener(viewportChanged);viewport=null;lastRect=null;texture.setOnTouchListener(null);texture.setOnHoverListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
+    fun release(){if(released)return;releasePointer();released=true;viewport?.removeOnLayoutChangeListener(viewportChanged);viewport=null;lastRect=null;texture.setOnTouchListener(null);texture.setOnHoverListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
     override fun onSurfaceTextureAvailable(value:SurfaceTexture,width:Int,height:Int){output=Surface(value);decoder.attachSurface(output!!)}
     override fun onSurfaceTextureSizeChanged(value:SurfaceTexture,width:Int,height:Int){}
     override fun onSurfaceTextureUpdated(value:SurfaceTexture){}

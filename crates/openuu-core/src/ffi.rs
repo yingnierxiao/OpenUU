@@ -1,3 +1,5 @@
+mod desktop_control;
+pub use desktop_control::{openuu_send_desktop_command, openuu_send_desktop_state};
 mod mesh;
 pub use mesh::{openuu_mesh_enable, openuu_mesh_identity_json, openuu_mesh_configure};
 mod mesh_profile;
@@ -1018,6 +1020,8 @@ struct AppSummaryJson {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ControlEventJson {
+    DesktopCommand { desktop_json: String },
+    DesktopState { desktop_json: String },
     ListAppsReq {
         include_installed: bool,
     },
@@ -1214,6 +1218,8 @@ enum ControlEventJson {
 
 fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
     let evt = match &env.payload {
+        Some(pb::control_envelope::Payload::DesktopCommand(value)) => ControlEventJson::DesktopCommand { desktop_json: value.payload_json.clone() },
+        Some(pb::control_envelope::Payload::DesktopState(value)) => ControlEventJson::DesktopState { desktop_json: value.payload_json.clone() },
         Some(pb::control_envelope::Payload::ListAppsReq(req)) => ControlEventJson::ListAppsReq {
             include_installed: req.include_installed,
         },

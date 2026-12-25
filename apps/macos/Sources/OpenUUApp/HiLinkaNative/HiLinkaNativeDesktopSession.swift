@@ -7,6 +7,8 @@ import Foundation
 final class HiLinkaNativeDesktopSession {
     private let bridge: OpenUUBridge
     private let injector = InputInjector()
+    private let desktopControl = HiLinkaHostDesktopControl()
+    private var privacyScreen: HiLinkaPrivacyScreen?
     private let catalog = HostAppLibraryCatalog()
     private var capture: MultiWindowCaptureManager?
     private let generation = HostCaptureGeneration()
@@ -25,6 +27,22 @@ final class HiLinkaNativeDesktopSession {
         try HiLinkaRemoteContext.prepareEmbedded(directory: directory)
         deviceName = name
         bridge = OpenUUBridge(deviceName: name)
+        desktopControl.send = { [weak self] in self?.bridge.sendDesktopState($0) }
+        desktopControl.setPrivacy = { [weak self] enabled in
+            guard let self else { return }
+            if !enabled { self.privacyScreen?.close(); self.privacyScreen = nil; try? await self.capture?.setDesktopExclusions([]); return }
+            guard let capture = self.capture else { throw self.failure("请先打开完整桌面") }
+            self.privacyScreen?.close()
+            let overlay = HiLinkaPrivacyScreen(); self.privacyScreen = overlay
+            overlay.onExit = { [weak self] in self?.desktopControl.receive("{\"action\":\"privacy\",\"enabled\":false}") }
+            overlay.prepare()
+            do {
+                try await capture.setDesktopExclusions(overlay.windowIDs)
+                guard self.capture === capture, self.privacyScreen === overlay else { overlay.close(); throw self.failure("会话已变化") }
+                overlay.show()
+            } catch { overlay.close(); throw error }
+        }
+        desktopControl.clearPrivacy = { [weak self] in self?.privacyScreen?.close(); self?.privacyScreen = nil }
         let events = controlGeneration
         bridge.onControlEvent = { [weak self] event in
             let generation = events.current
@@ -34,8 +52,9 @@ final class HiLinkaNativeDesktopSession {
             }
         }
         bridge.onStatus = { [weak self] message in
+            if message.hasPrefix("client connected:") || message.contains("disconnected") { events.advance() }
             Task { @MainActor [weak self] in
-                if message.contains("disconnected") { self?.stopCapture() }
+                if message.contains("disconnected") || message.hasPrefix("client connected:") { self?.stopCapture() }
             }
         }
     }
@@ -123,6 +142,12 @@ final class HiLinkaNativeDesktopSession {
         guard hostRunning else { return }
         guard leaseExpiresAt > Date().timeIntervalSince1970 else { expireAuthorization(); return }
         switch event.type {
+        case "desktop_command":
+            if let json = event.desktop_json { desktopControl.receive(json) }
+        case "stream_quality":
+            guard let mode = event.quality_mode.flatMap(StreamQualityMode.init(rawValue:)) else { return }
+            capture?.clientQuality = ClientStreamQualityConfig(mode: mode, maxLongEdge: min(3840, Int(event.max_long_edge ?? 1920)), maxFPS: min(60, Int(event.max_fps ?? 30)), maxBitrateKbps: min(20_000, Int(event.max_bitrate_kbps ?? 6000)), preferHEVC: false, hevcUnsupported: true)
+        case "audio_control": capture?.setAudioPreferences(enabled: event.audio_enabled ?? false, muteHost: event.mute_host ?? false)
         case "list_apps_req":
             let epoch = generation.current
             Task { @MainActor [weak self] in
@@ -134,6 +159,7 @@ final class HiLinkaNativeDesktopSession {
         case "start_session":
             guard let bundle = event.bundle_id, !bundle.isEmpty, bundle.utf8.count <= 1024 else { return }
             if capture == nil {
+                desktopControl.begin()
                 let manager = MultiWindowCaptureManager()
                 let sender = bridge
                 let generation = self.generation
@@ -165,10 +191,11 @@ final class HiLinkaNativeDesktopSession {
         }
     }
 
-    private func stopCapture() { generation.advance(); capture?.retire(); capture = nil }
+    private func stopCapture() { desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil }
     private func stopHost() { hostRunning = false; bridge.stopHost(); stopCapture() }
     private func disconnect() { for viewer in viewers.values { viewer.disconnect() }; viewers.removeAll() }
     private func checkAuthorization() {
+        desktopControl.tick()
         if leaseExpiresAt <= Date().timeIntervalSince1970 { expireAuthorization() }
     }
     private func expireAuthorization() {

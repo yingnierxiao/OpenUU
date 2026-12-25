@@ -17,6 +17,14 @@ class HiLinkaRemotePointer {
         logicalHeight = height / 2f
     }
 
+    /** 相对模式只累加手指位移，抬起再落下时不会让远端光标跳转。 */
+    fun moveRelative(dx: Float, dy: Float, width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0 || !dx.isFinite() || !dy.isFinite()) return false
+        x = (x + dx / width).coerceIn(0f, 1f)
+        y = (y + dy / height).coerceIn(0f, 1f)
+        return true
+    }
+
     /** 将纹理客户区中的触摸位置转换为有界比例，拒绝尚未布局或无效的输入。 */
     fun move(px: Float, py: Float, width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0 || !px.isFinite() || !py.isFinite()) return false

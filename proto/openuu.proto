@@ -72,6 +72,9 @@ message ControlEnvelope {
     TermResize term_resize = 76;
     TermClose term_close = 77;
     TermFlowCredit term_credit = 78;
+    // HiLinka native-only desktop controls. Never route credentials through web UI.
+    DesktopCommand desktop_command = 79;
+    DesktopState desktop_state = 80;
   }
 }
 
@@ -559,3 +562,6 @@ message TermFlowCredit {
   uint32 term_id = 1;
   uint32 credit_bytes = 2;
 }
+
+message DesktopCommand { string payload_json = 1; }
+message DesktopState { string payload_json = 1; }

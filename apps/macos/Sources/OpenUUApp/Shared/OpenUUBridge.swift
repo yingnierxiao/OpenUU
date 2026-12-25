@@ -291,6 +291,7 @@ struct FsResultPayloadModel: Codable, Sendable {
 
 struct ControlEventMessage: Codable, Sendable {
     let type: String
+    var desktop_json: String? = nil
     let window_id: UInt32?
     let bundle_id: String?
     let x: Float?
@@ -709,6 +710,12 @@ final class OpenUUBridge: @unchecked Sendable {
                 data.count
             )
         }
+    }
+
+    /// 原生桌面响应只发往当前配对会话，不记录内容。
+    func sendDesktopState(_ state: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: state), let json = String(data: data, encoding: .utf8) else { return }
+        _ = json.withCString { openuu_send_desktop_state(runtime, $0) }
     }
 
     func sendAudioControl(enabled: Bool, muteHost: Bool) {

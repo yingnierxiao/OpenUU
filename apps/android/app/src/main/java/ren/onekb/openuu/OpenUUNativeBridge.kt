@@ -183,8 +183,9 @@ object OpenUUNativeBridge {
     @JvmStatic
     external fun nativeRequestKeyframe(handle: Long, windowId: Int): Int
 
-    @JvmStatic
-    external fun nativeSendAudioControl(handle: Long, enabled: Boolean, muteHost: Boolean): Int
+    /** 原生桌面命令使用独立受限通道，不记录载荷。 */
+    @JvmStatic external fun nativeSendDesktopCommand(handle: Long, json: String): Int
+    @JvmStatic external fun nativeSendAudioControl(handle: Long, enabled: Boolean, muteHost: Boolean): Int
 
     @JvmStatic
     external fun nativeSendStreamQuality(

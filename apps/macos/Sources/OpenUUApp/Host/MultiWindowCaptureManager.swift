@@ -59,6 +59,13 @@ final class MultiWindowCaptureManager {
     private var suppressedWindows: [UInt32: SuppressedWindowState] = [:]
     private var minimizedWindows: [UInt32: MinimizedWindowState] = [:]
     private var engines: [UInt32: ScreenCaptureEngine] = [:]
+    private var desktopExcludedIDs: [CGWindowID] = []
+    /// 所有隐私遮罩必须由当前全桌面录屏确认排除，窗口模式不假装支持。
+    func setDesktopExclusions(_ ids: [CGWindowID]) async throws {
+        guard let engine = engines[Self.fullDesktopWindowID] else { throw NSError(domain: "HiLinkaPrivacy", code: 4) }
+        try await engine.setDesktopExclusions(ids)
+        desktopExcludedIDs = ids
+    }
     private var mobileActiveWindowID: UInt32? = nil
     private var isSharingFullDesktop = false
     private var isStartingFullDesktop = false
@@ -424,7 +431,7 @@ final class MultiWindowCaptureManager {
                     applyMobileWindowPauseState()
                 }
                 publishTopology(from: lastAppWindows, force: true)
-                try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS)
+                try await engine.startDesktopCapture(display: display, windowID: Self.fullDesktopWindowID, fps: targetFPS, excludedWindowIDs: desktopExcludedIDs)
                 guard !retired else {
                     await engine.stopCapture()
                     return

@@ -15,18 +15,25 @@
     NSTimeInterval _lastKeyframe;
     HiLinkaRemoteCursor *_cursor;
     CGPoint _pointer;
+    CGPoint _touchStart;
+    CGPoint _touchLast;
+    NSTimeInterval _touchTime;
+    BOOL _relative;
+    BOOL _pressed;
+    BOOL _moved;
+    BOOL _cursorVisible;
 }
 - (instancetype)init {
     if ((self=[super initWithFrame:CGRectZero])) {
         self.backgroundColor=UIColor.blackColor;
         _display=[AVSampleBufferDisplayLayer layer];_display.videoGravity=AVLayerVideoGravityResizeAspect;
         [self.layer addSublayer:_display];_waitingKeyframe=YES;
-        _pointer=CGPointMake(.5,.5);_cursor=[HiLinkaRemoteCursor new];_cursor.hidden=YES;[self addSubview:_cursor];
+        _cursorVisible=YES;_pointer=CGPointMake(.5,.5);_cursor=[HiLinkaRemoteCursor new];_cursor.hidden=YES;[self addSubview:_cursor];
     }
     return self;
 }
 /// 解码层与光标使用同一有效视频区域，旋转后按当前尺寸重新布局。
-- (void)layoutSubviews { [super layoutSubviews];[CATransaction begin];[CATransaction setDisableActions:YES];_display.frame=self.bounds;if(_format){CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);_cursor.frame=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);}[CATransaction commit]; }
+- (void)layoutSubviews { [self releasePointer];[super layoutSubviews];[CATransaction begin];[CATransaction setDisableActions:YES];_display.frame=self.bounds;if(_format){CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);_cursor.frame=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);}[CATransaction commit]; }
 - (void)dealloc { if(_format)CFRelease(_format); }
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags width:(uint16_t)width height:(uint16_t)height {
     // 首版协商 H.264，避免不同系统对 HEVC 配置单元支持不一致。
@@ -64,7 +71,7 @@
         [_display enqueueSampleBuffer:buffer];CFRelease(buffer);_waitingKeyframe=NO;
         // 协议帧头固定为两倍逻辑尺寸，不能把它直接当作远端鼠标坐标范围。
         if(_logicalWidth!=width/2||_logicalHeight!=height/2){_logicalWidth=width/2;_logicalHeight=height/2;[self setNeedsLayout];}
-        _cursor.hidden=NO;
+        _cursor.hidden=!_cursorVisible;
     }
     CFRelease(block);
 }
@@ -72,16 +79,31 @@
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     if(self.runtime&&now-_lastKeyframe>=1){_lastKeyframe=now;openuu_request_keyframe(self.runtime,self.windowID);}
 }
+/// 两种模式共享当前逻辑光标；相对移动抬起再落下不会跳到手指位置。
 - (void)pointer:(NSSet<UITouch *> *)touches kind:(uint8_t)kind {
     if(!self.runtime||!_format||!_logicalWidth||!_logicalHeight)return;
     CGPoint point=[touches.anyObject locationInView:self];CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);
     CGRect rect=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);
     if(kind==1&&!CGRectContainsPoint(rect,point))return;
     if(rect.size.width<=0||rect.size.height<=0)return;
-    _pointer=CGPointMake(fmin(1,fmax(0,(point.x-rect.origin.x)/rect.size.width)),fmin(1,fmax(0,(point.y-rect.origin.y)/rect.size.height)));_cursor.normalizedPosition=_pointer;
-    float x=_pointer.x*_logicalWidth,y=_pointer.y*_logicalHeight;
-    openuu_send_mouse_event(self.runtime,self.windowID,x,y,kind,0,1,0);
+    if(kind==1){_touchStart=point;_touchLast=point;_touchTime=NSProcessInfo.processInfo.systemUptime;_moved=NO;}
+    if(kind==3&&(fabs(point.x-_touchStart.x)>6||fabs(point.y-_touchStart.y)>6))_moved=YES;
+    if(_relative){
+        if(kind==3)_pointer=CGPointMake(fmin(1,fmax(0,_pointer.x+(point.x-_touchLast.x)/rect.size.width)),fmin(1,fmax(0,_pointer.y+(point.y-_touchLast.y)/rect.size.height)));
+        if(kind==2){if(!_moved&&NSProcessInfo.processInfo.systemUptime-_touchTime<.5)[self pointerAction:@"left_click"];[self releasePointer];return;}
+        if(kind==1)return;
+        kind=0;
+    }else{
+        _pointer=CGPointMake(fmin(1,fmax(0,(point.x-rect.origin.x)/rect.size.width)),fmin(1,fmax(0,(point.y-rect.origin.y)/rect.size.height)));
+        if(kind==1)_pressed=YES;if(kind==2)_pressed=NO;
+    }
+    _touchLast=point;_cursor.normalizedPosition=_pointer;
+    openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,kind,0,1,0);
 }
+/// 配置和旋转、取消均释放可能按下的鼠标。
+- (void)releasePointer {if(_pressed&&self.runtime)openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,2,0,1,0);_pressed=NO;_moved=YES;}
+/// 光标显隐不改变触控坐标和相对指针的位置。
+- (void)configure:(NSDictionary *)settings {[self releasePointer];_relative=[settings[@"input_mode"] isEqual:@"pointer"];_cursorVisible=[settings[@"cursor"] boolValue];_cursor.hidden=!_cursorVisible;}
 /// 工具栏仅在已解码画面上执行固定操作，不接收外部传入的任意坐标。
 - (void)pointerAction:(NSString *)operation {
     if(!self.runtime||!_logicalWidth||!_logicalHeight)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"请等待远端画面就绪" userInfo:nil];
@@ -96,5 +118,5 @@
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:1];}
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:3];}
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:2];}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:2];}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self releasePointer];}
 @end

@@ -307,6 +307,7 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     private var encodedWidth: UInt16 = 0
     private var encodedHeight: UInt16 = 0
     private var forceNextKeyframe = true
+    private var desktopDisplay: SCDisplay?
     private var currentFilter: SCContentFilter?
     private var currentConfig: SCStreamConfiguration?
     private var updatingConfig = false
@@ -758,12 +759,24 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
     }
 
     /// Captures an entire macOS display (Full Remote Desktop mode) using `SCContentFilter(display:excludingWindows:)`.
+    /// 更新桌面录屏排除列表，只有系统确认后主机才显示隐私遮罩。
+    func setDesktopExclusions(_ ids: [CGWindowID]) async throws {
+        guard let display = desktopDisplay, let stream else { throw NSError(domain: "HiLinkaPrivacy", code: 2) }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let windows = content.windows.filter { ids.contains($0.windowID) }
+        guard windows.count == ids.count else { throw NSError(domain: "HiLinkaPrivacy", code: 3) }
+        let filter = SCContentFilter(display: display, excludingWindows: windows)
+        try await stream.updateContentFilter(filter)
+        currentFilter = filter
+    }
+
     func startDesktopCapture(
         display: SCDisplay,
         windowID: UInt32,
         fps: Int = 45,
         scaleFactor: CGFloat = 2.0,
-        excludeInputHUDs: Bool = true
+        excludeInputHUDs: Bool = true,
+        excludedWindowIDs: [CGWindowID] = []
     ) async throws {
         await stopCapture()
         var excludedWindows: [SCWindow] = []
@@ -777,6 +790,13 @@ final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @un
                     bid.contains(".inputmethod.")
             }
         }
+        if !excludedWindowIDs.isEmpty {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let privacy = content.windows.filter { excludedWindowIDs.contains($0.windowID) }
+            guard privacy.count == excludedWindowIDs.count else { throw NSError(domain: "HiLinkaPrivacy", code: 1) }
+            excludedWindows.append(contentsOf: privacy)
+        }
+        desktopDisplay = display
         let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
         let filterScale = CGFloat(max(1.0, filter.pointPixelScale))
 

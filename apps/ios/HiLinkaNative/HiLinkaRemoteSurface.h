@@ -10,4 +10,6 @@
 - (void)pointerAction:(NSString *)operation;
 /// 更新远端通知的光标形状。
 - (void)cursorKind:(NSString *)kind;
+- (void)configure:(NSDictionary *)settings;
+- (void)releasePointer;
 @end

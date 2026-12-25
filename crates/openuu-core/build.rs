@@ -3,7 +3,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::env::set_var("PROTOC", protoc);
 
     println!("cargo:rerun-if-changed=../../proto/openuu.proto");
-    prost_build::Config::new().compile_protos(&["../../proto/openuu.proto"], &["../../proto"])?;
+    prost_build::Config::new().skip_debug([".openuu.v1.DesktopCommand", ".openuu.v1.DesktopState"]).compile_protos(&["../../proto/openuu.proto"], &["../../proto"])?;
 
     embed_windows_version_info();
     build_tsnet()?;

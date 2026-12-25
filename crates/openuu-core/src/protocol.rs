@@ -7,6 +7,14 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/openuu.v1.rs"));
 }
 
+// 凭据及剪贴板只通过加密控制通道传输，禁止 protobuf Debug 将内容写入日志。
+impl std::fmt::Debug for pb::DesktopCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("DesktopCommand([REDACTED])") }
+}
+impl std::fmt::Debug for pb::DesktopState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("DesktopState([REDACTED])") }
+}
+
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_CONTROL_FRAME_LEN: usize = 16 * 1024 * 1024; // 16 MiB (supports Retina clipboard images)
 pub const MAX_VIDEO_FRAME_LEN: usize = 16 * 1024 * 1024; // 16 MiB

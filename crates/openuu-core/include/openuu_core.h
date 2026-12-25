@@ -251,6 +251,9 @@ int32_t openuu_send_audio_frame(
 );
 
 /// Send remote audio enable & host-speaker-mute preference (Client -> Host).
+/* Native-only controls; never pass a password from web content. */
+int32_t openuu_send_desktop_command(OpenUURuntime *rt, const char *json);
+int32_t openuu_send_desktop_state(OpenUURuntime *rt, const char *json);
 int32_t openuu_send_audio_control(
     OpenUURuntime *rt,
     bool enabled,
