@@ -5,6 +5,19 @@ import org.junit.Test
 
 /** 验证绘制光标与触摸输入共用的真实位置模型。 */
 class HiLinkaRemotePointerTest {
+    /** 帧头使用两倍逻辑尺寸，不能直接作为鼠标输入范围，否则点击会放大两倍。 */
+    @Test fun frameHeaderDimensionsAreConvertedToHostLogicalPoints() {
+        val pointer=HiLinkaRemotePointer()
+        pointer.reportedSize(2992,1934)
+        assertTrue(pointer.move(360f,232f,1440,928))
+        assertEquals(374f,pointer.remoteX,0.001f)
+        assertEquals(241.75f,pointer.remoteY,0.001f)
+        pointer.reportedSize(0,0)
+        assertEquals(374f,pointer.remoteX,0.001f)
+        assertTrue(pointer.move(720f,464f,1440,928))
+        assertEquals(748f,pointer.remoteX,0.001f)
+        assertEquals(483.5f,pointer.remoteY,0.001f)
+    }
     /** 首次显示即有光标，屏幕缩放后仍按比例映射远端逻辑坐标。 */
     @Test fun pointerUsesTheSameNormalizedPositionAsRemoteInput() {
         val pointer=HiLinkaRemotePointer()

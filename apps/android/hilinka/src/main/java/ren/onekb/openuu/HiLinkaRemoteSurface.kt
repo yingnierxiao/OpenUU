@@ -15,8 +15,6 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private val texture=TextureView(activity)
     private val pointer=HiLinkaRemotePointer()
     private val cursor=HiLinkaRemoteCursor(activity,pointer)
-    private var logicalWidth=1
-    private var logicalHeight=1
     private var aspect=1f
     private var output:Surface?=null
     private var released=false
@@ -25,7 +23,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private val viewportChanged=android.view.View.OnLayoutChangeListener {_,_,_,_,_,_,_,_,_->lastRect?.let{layout(it)}}
     private val decoder=VideoDecoderSurface(onTelemetry={stats->activity.runOnUiThread {
         if(released)return@runOnUiThread
-        logicalWidth=stats.width.coerceAtLeast(1);logicalHeight=stats.height.coerceAtLeast(1)
+        pointer.reportedSize(stats.width,stats.height)
         aspect=stats.actualWidth.coerceAtLeast(1).toFloat()/stats.actualHeight.coerceAtLeast(1)
         fit()
     }},onRequestKeyframe={OpenUUNativeBridge.nativeRequestKeyframe(handle,windowId)})
@@ -38,13 +36,13 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
             val kind=when(event.actionMasked){MotionEvent.ACTION_DOWN->1;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->2;MotionEvent.ACTION_MOVE->3;else->return@setOnTouchListener false}
             if(!pointer.move(event.x,event.y,view.width,view.height))return@setOnTouchListener false
             cursor.invalidate()
-            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.x*logicalWidth,pointer.y*logicalHeight,kind,0,1,0)
+            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)
             true
         }
         texture.setOnHoverListener {view,event->
             if(event.actionMasked!=MotionEvent.ACTION_HOVER_MOVE||!pointer.move(event.x,event.y,view.width,view.height))return@setOnHoverListener false
             cursor.invalidate()
-            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.x*logicalWidth,pointer.y*logicalHeight,0,0,1,0)
+            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,0,0,1,0)
             true
         }
     }
