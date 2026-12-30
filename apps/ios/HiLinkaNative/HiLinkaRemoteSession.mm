@@ -3,6 +3,25 @@
 #import "HiLinkaRemoteCallback.h"
 #import "HiLinkaRemoteCredentialVault.h"
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+/// 无注入视图的宿主(如 Rune 客户端):取当前前台 key window 的根视图作为全屏覆盖容器。
+static UIView *hilinka_overlay_root(void) {
+    UIWindow *window=nil;
+    for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+        if(scene.activationState!=UISceneActivationStateForegroundActive||![scene isKindOfClass:UIWindowScene.class])continue;
+        for(UIWindow *candidate in ((UIWindowScene *)scene).windows)if(candidate.isKeyWindow){window=candidate;break;}
+        if(window)break;
+    }
+    if(!window){
+        for(UIWindow *candidate in UIApplication.sharedApplication.windows)if(!candidate.isHidden){window=candidate;break;}
+    }
+    return window.rootViewController.view?:window;
+}
+
+#pragma clang diagnostic pop
+
 @interface HiLinkaRemoteSession ()
 - (void)status:(NSString *)status;
 - (void)control:(NSDictionary *)control;
@@ -36,6 +55,7 @@
     NSMutableSet<NSNumber *> *_closed;
     NSMutableDictionary<NSNumber *,HiLinkaRemoteSurface *> *_surfaces;
     dispatch_source_t _timer;
+    UIButton *_closeButton;
 }
 - (instancetype)initWithDirectory:(NSString *)directory name:(NSString *)name {
     if((self=[super init])){
@@ -106,12 +126,36 @@
     if([action isEqual:@"pointer"]){HiLinkaRemoteSurface *view=_surfaces[window];if(!view)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"远端画面尚未挂载" userInfo:nil];[view pointerAction:request[@"operation"]];return @{};}
     if([action isEqual:@"detach"]){[_surfaces[window] removeFromSuperview];[_surfaces removeObjectForKey:window];}
     else if([action isEqual:@"attach"]||[action isEqual:@"resize"]){
+        // 宿主未注入视图时以全屏覆盖模式挂载,并忽略相对区域,保证观看面始终铺满窗口。
+        UIView *host=parent;BOOL overlay=parent==nil;
+        if(overlay){host=hilinka_overlay_root();if(!host)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"没有可用窗口，请保持 HiLinka 在前台" userInfo:nil];}
         double x=[request[@"x"] doubleValue],y=[request[@"y"] doubleValue],w=[request[@"width"] doubleValue],h=[request[@"height"] doubleValue];
-        if(!parent||!_windows[window]||!isfinite(x)||!isfinite(y)||!isfinite(w)||!isfinite(h)||x<0||y<0||w<=0||h<=0||x+w>1.000001||y+h>1.000001)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效画面区域" userInfo:nil];
-        HiLinkaRemoteSurface *view=_surfaces[window];if(!view){view=[HiLinkaRemoteSurface new];view.runtime=_runtime;view.windowID=window.unsignedIntValue;[view cursorKind:_cursorKind];[view configure:_settings];_surfaces[window]=view;[parent addSubview:view];openuu_request_keyframe(_runtime,window.unsignedIntValue);}
-        view.frame=CGRectMake(x*parent.bounds.size.width,y*parent.bounds.size.height,w*parent.bounds.size.width,h*parent.bounds.size.height);
+        if(overlay){x=0;y=0;w=1;h=1;}
+        if(!host||!_windows[window]||!isfinite(x)||!isfinite(y)||!isfinite(w)||!isfinite(h)||x<0||y<0||w<=0||h<=0||x+w>1.000001||y+h>1.000001)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效画面区域" userInfo:nil];
+        HiLinkaRemoteSurface *view=_surfaces[window];if(!view){view=[HiLinkaRemoteSurface new];view.runtime=_runtime;view.windowID=window.unsignedIntValue;[view cursorKind:_cursorKind];[view configure:_settings];_surfaces[window]=view;[host addSubview:view];openuu_request_keyframe(_runtime,window.unsignedIntValue);}
+        if(overlay)view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        view.frame=CGRectMake(x*host.bounds.size.width,y*host.bounds.size.height,w*host.bounds.size.width,h*host.bounds.size.height);
+        if(overlay)[self installCloseButtonInView:host];
     }[self maybeAutoUnlock];return @{@"attached":@(_surfaces[window]!=nil)};
 }
+/// 全屏覆盖观看没有宿主工具栏,在左上角提供固定的断开入口,并始终保持在画面之上。
+- (void)installCloseButtonInView:(UIView *)host {
+    if(!_closeButton){
+        _closeButton=[UIButton buttonWithType:UIButtonTypeSystem];
+        [_closeButton setTitle:@"断开" forState:UIControlStateNormal];
+        [_closeButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        _closeButton.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        _closeButton.backgroundColor=[UIColor colorWithWhite:0 alpha:.55];
+        _closeButton.layer.cornerRadius=8;
+        CGFloat top=host.safeAreaInsets.top>0?host.safeAreaInsets.top:20;
+        _closeButton.frame=CGRectMake(16,top+8,72,36);
+        _closeButton.autoresizingMask=UIViewAutoresizingFlexibleRightMargin|UIViewAutoresizingFlexibleBottomMargin;
+        [_closeButton addTarget:self action:@selector(closeOverlay) forControlEvents:UIControlEventTouchUpInside];
+        [host addSubview:_closeButton];
+    }
+    [host bringSubviewToFront:_closeButton];
+}
+- (void)closeOverlay { [self disconnect]; }
 - (void)status:(NSString *)message {
     if(_destroyed)return;_status=message;
     if([message hasPrefix:@"connected to host:"]){_connected=YES;[self sendQuality];openuu_request_app_list(_runtime);openuu_start_remote_session(_runtime,"__openuu_full_desktop__",0x7fffff00);}
@@ -130,7 +174,7 @@ if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([even
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags window:(uint32_t)window width:(uint16_t)width height:(uint16_t)height {
     if(!_connected||_destroyed||[_closed containsObject:@(window)]||(!_windows[@(window)]&&_windows.count>=32))return;_frames++;NSNumber *key=@(window);_windows[key]=@{@"window_id":key,@"title":_target,@"width":@(width),@"height":@(height)};[_surfaces[key] video:packet codec:codec flags:flags width:width height:height];
 }
-- (void)disconnect { _promptedForLock=NO;[_vault cancel];_pendingUnlock=nil;_desktop=@{};_lastClipboard=nil; [_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];[_closed removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
+- (void)disconnect { _promptedForLock=NO;[_vault cancel];_pendingUnlock=nil;_desktop=@{};_lastClipboard=nil;[_closeButton removeFromSuperview];_closeButton=nil;[_callbacks deactivate];_callbacks=nil;_connected=NO;_sessionID=nil;_target=@"";_apps=@[];[_keyframeRequests removeAllObjects];[_closed removeAllObjects];for(HiLinkaRemoteSurface *view in _surfaces.allValues){view.runtime=nullptr;[view removeFromSuperview];}[_surfaces removeAllObjects];[_windows removeAllObjects];if(_runtime)openuu_disconnect(_runtime); }
 - (BOOL)accepts:(HiLinkaRemoteCallback *)callback { return !_destroyed&&_expires>NSDate.date.timeIntervalSince1970&&callback==_callbacks; }
 - (void)callbackStatus:(NSString *)message from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self status:message]; }
 - (void)callbackControl:(NSDictionary *)event from:(HiLinkaRemoteCallback *)callback { if([self accepts:callback])[self control:event]; }

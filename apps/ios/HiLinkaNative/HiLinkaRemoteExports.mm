@@ -14,4 +14,12 @@ extern "C" char *hilinka_mobile_command(const char *action,const char *request,v
         NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"ok":@YES,@"result":result?:@{}} options:0 error:nil];return strdup([[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
     }@catch(NSException *error){NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"ok":@NO,@"error":error.reason?:@"原生远控操作失败"} options:0 error:nil];return strdup([[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding].UTF8String);}
 }
+/// 无 Tauri 窗口的宿主(如 Rune 客户端)从后台线程同步转交主线程执行;画面挂载时 parent 传空。
+extern "C" char *hilinka_mobile_command_on_main(const char *action,const char *request){
+    __block char *result=nullptr;
+    void (^work)(void)=^{result=hilinka_mobile_command(action,request,nullptr);};
+    if(NSThread.isMainThread)work();
+    else dispatch_sync(dispatch_get_main_queue(),work);
+    return result;
+}
 extern "C" void hilinka_mobile_free(char *value){free(value);}
