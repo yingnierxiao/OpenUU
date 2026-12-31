@@ -24,6 +24,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 import android.util.Base64
+import android.util.Log
 
 /** 远端系统密码仅由原生密码框和每次生物识别授权的 Keystore 密钥处理。 */
 class HiLinkaRemoteCredentialVault(private val activity:Activity) {
@@ -36,6 +37,12 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     private val main=Handler(Looper.getMainLooper())
     private var timeoutResult:((String)->Unit)?=null
     private val timeout=Runnable{val result=timeoutResult;cancel();result?.invoke("本次验证已超时，请点击验证并解锁重试")}
+
+    /** 日志仅保留固定阶段和异常类型，不记录异常消息、密码或安全存储内容。 */
+    private fun failed(stage:String,error:Exception,onResult:(String)->Unit) {
+        Log.w("HiLinkaCredential",HiLinkaCredentialDiagnostic.failure(stage,error))
+        onResult(if(stage=="deliver")"解锁请求发送失败，请重新连接后重试" else "受保护密码处理失败，请重试验证")
+    }
 
     /** 凭据名称只使用公开身份摘要，不使用可变 IP 或设备名称。 */
     private fun identifier(scope:String)=MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
@@ -88,52 +95,71 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     /** 认证成功后再次检查目标、连接代际及单次挑战，明文使用后立即清零缓冲。 */
     private fun authorize(scope:String,initial:ByteArray?,token:Long,valid:()->Boolean,onSecret:(ByteArray)->Unit,onResult:(String)->Unit) {
         if(Build.VERSION.SDK_INT<30){initial?.fill(0);cancel();return}
+        var stage="open_keystore"
         try {
             val alias="hilinka.remote."+identifier(scope)
             val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+            stage="create_cipher"
             val cipher=Cipher.getInstance("AES/GCM/NoPadding")
             if(initial!=null){
                 // 首次保存使用新的随机 IV，密钥限定当前生物识别集合且每次操作均要求授权。
+                stage="create_key"
                 val generator=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
                 generator.init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256)
                     .setUserAuthenticationRequired(true).setUserAuthenticationParameters(0,KeyProperties.AUTH_BIOMETRIC_STRONG)
                     .setInvalidatedByBiometricEnrollment(true).build())
-                cipher.init(Cipher.ENCRYPT_MODE,generator.generateKey())
+                val key=generator.generateKey()
+                stage="init_encrypt"
+                cipher.init(Cipher.ENCRYPT_MODE,key)
             }else{
+                stage="read_record"
                 val data=JSONObject(file(scope).readText(Charsets.UTF_8));val iv=Base64.decode(data.getString("iv"),Base64.NO_WRAP)
+                stage="load_key"
                 val key=store.getKey(alias,null) as? SecretKey?:error("失效")
+                stage="init_decrypt"
                 cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,iv))
             }
+            stage="bind_scope"
             cipher.updateAAD(scope.toByteArray(Charsets.UTF_8))
             cancellation=CancellationSignal()
             val prompt=BiometricPrompt.Builder(activity).setTitle(if(initial==null)"验证后解锁远端" else "验证并加密保存密码")
                 .setSubtitle("仅用于当前已配对设备和登录用户")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButton("取消",activity.mainExecutor){_,_->initial?.fill(0);cancel();onResult("已取消生物识别")}.build()
+            stage="start_biometric"
             prompt.authenticate(BiometricPrompt.CryptoObject(cipher),cancellation!!,activity.mainExecutor,object:BiometricPrompt.AuthenticationCallback(){
                 override fun onAuthenticationSucceeded(result:BiometricPrompt.AuthenticationResult){
                     var secret:ByteArray?=initial
+                    var completion="validate_authorization"
                     try {
                         if(token!=generation||!valid()){onResult("远端锁屏授权已变化，请重新验证");return}
                         val authenticated=result.cryptoObject?.cipher?:error("未授权")
                         if(initial!=null){
+                            completion="encrypt"
                             val encrypted=authenticated.doFinal(initial)
                             if(!valid()){onResult("远端锁屏授权已变化，请重新验证");return}
+                            completion="write_record"
                             val record=JSONObject().put("iv",Base64.encodeToString(authenticated.iv,Base64.NO_WRAP)).put("data",Base64.encodeToString(encrypted,Base64.NO_WRAP))
                             val output=file(scope);val temporary=File(output.path+".tmp");temporary.writeText(record.toString(),Charsets.UTF_8)
                             check(temporary.renameTo(output)){"保存失败"}
                         }else{
+                            completion="read_ciphertext"
                             val data=JSONObject(file(scope).readText(Charsets.UTF_8))
+                            completion="decrypt"
                             secret=authenticated.doFinal(Base64.decode(data.getString("data"),Base64.NO_WRAP))
                         }
-                        if(token==generation&&valid())secret?.let(onSecret)
-                    }catch(_:Exception){onResult("受保护密码不可用，请删除后重新保存")}
+                        if(token==generation&&valid())secret?.let {
+                            completion="deliver"
+                            onSecret(it)
+                            Log.i("HiLinkaCredential","stage=deliver outcome=completed")
+                        }
+                    }catch(error:Exception){failed(completion,error,onResult)}
                     finally{secret?.fill(0);initial?.fill(0);if(token==generation)cancel()}
                 }
-                override fun onAuthenticationError(code:Int,message:CharSequence){initial?.fill(0);if(token==generation){cancel();onResult("生物识别已取消或不可用")}}
+                override fun onAuthenticationError(code:Int,message:CharSequence){initial?.fill(0);if(token==generation){Log.i("HiLinkaCredential","stage=biometric outcome=cancelled code=$code");cancel();onResult("生物识别已取消或不可用")}}
             })
-        }catch(_:Exception){initial?.fill(0);cancel();onResult("受保护密码不可用，请删除后重新保存")}
+        }catch(error:Exception){initial?.fill(0);cancel();failed(stage,error,onResult)}
     }
 
     /** 会话切换、断开或超时取消系统验证，恢复此前的窗口保护状态。 */
