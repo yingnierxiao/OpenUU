@@ -124,8 +124,6 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
                 stage="init_decrypt"
                 cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,iv))
             }
-            stage="bind_scope"
-            cipher.updateAAD(scope.toByteArray(Charsets.UTF_8))
             cancellation=CancellationSignal()
             val prompt=BiometricPrompt.Builder(activity).setTitle(if(initial==null)"验证后解锁远端" else "验证并加密保存密码")
                 .setSubtitle("仅用于当前已配对设备和登录用户")
@@ -139,6 +137,10 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
                     try {
                         if(token!=generation||!valid()){onResult("远端锁屏授权已变化，请重新验证");return}
                         val authenticated=result.cryptoObject?.cipher?:error("未授权")
+                        // 每次操作都要求生物识别的密钥，AAD 更新也必须在系统认证成功后进行。
+                        // 提前 updateAAD 会让 KeyStore 缓存未授权异常，认证后 doFinal 仍然失败。
+                        completion="bind_scope"
+                        authenticated.updateAAD(scope.toByteArray(Charsets.UTF_8))
                         if(initial!=null){
                             completion="encrypt"
                             val encrypted=authenticated.doFinal(initial)
