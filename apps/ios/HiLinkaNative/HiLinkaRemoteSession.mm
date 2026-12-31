@@ -108,7 +108,7 @@ static UIView *hilinka_overlay_root(void) {
         for(HiLinkaRemoteSurface *view in _surfaces.allValues)[view configure:settings];[self sendQuality];
     }else if([action isEqual:@"desktop_control"]){[self requireSession:request];[self desktopAction:request];}
     else if(![action isEqual:@"status"])@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"不支持的原生操作" userInfo:nil];
-    return @{@"controller_supported":@YES,@"host_supported":@NO,@"host_running":@NO,@"sessions":_sessionID?@[@{@"target":_target,@"session_id":_sessionID,@"name":_target,@"connected":@(_connected),@"status":_status,@"frames_received":@(_frames),@"apps":_apps,@"settings":_settings,@"desktop":[self publicDesktop],@"windows":_windows.allValues}]:@[],@"error":@""};
+    return @{@"controller_supported":@YES,@"host_supported":@NO,@"host_running":@NO,@"sessions":_sessionID?@[@{@"target":_target,@"session_id":_sessionID,@"name":_target,@"connected":@(_connected),@"error":_desktop[@"capture_error"]?:@"",@"status":_status,@"frames_received":@(_frames),@"apps":_apps,@"settings":_settings,@"desktop":[self publicDesktop],@"windows":_windows.allValues}]:@[],@"error":@""};
 }
 /// 只接受唯一地址及完整配对身份，设备移除和身份替换都会撤销出站会话。
 - (NSString *)peerScopeForProfile:(NSDictionary *)profile target:(NSString *)target {

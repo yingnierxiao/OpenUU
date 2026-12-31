@@ -91,6 +91,8 @@ final class MultiWindowCaptureManager {
     var onEncodedAudio: ((_ codec: UInt8, _ flags: UInt8, _ channels: UInt8, _ sampleRate: UInt32, _ ptsUS: UInt64, _ data: Data) -> Void)?
     var onTopologyChanged: (([WindowTopologyItem]) -> Void)?
     var onStatus: ((String) -> Void)?
+    /// 桌面采集错误使用独立通道，nil 表示新请求开始或采集恢复。
+    var onCaptureError: ((String?) -> Void)?
     var onWindowContentInset: ((UInt32, CGPoint) -> Void)?
     var ensureDisplayAwakeForCapture: (() async -> Bool)?
     var isDisplayEffectivelyAsleep: (() -> Bool)?
@@ -377,6 +379,7 @@ final class MultiWindowCaptureManager {
     private func startFullDesktopSharing() async {
         guard !retired, !isStartingFullDesktop else { return }
         isStartingFullDesktop = true
+        onCaptureError?(nil)
         defer { isStartingFullDesktop = false }
         if await ensureDisplayAwakeForCapture?() == true {
             screensCurrentlyAsleep = false
@@ -451,7 +454,9 @@ final class MultiWindowCaptureManager {
         engines.removeValue(forKey: Self.fullDesktopWindowID)
         let errMsg = lastError ?? "unknown"
         OpenUULogger.shared.error("CAPTURE", "startFullDesktopSharing failed after retries error=\(errMsg)")
-        onStatus?(L10n.f("log.host_desktop_failed", errMsg))
+        let message = L10n.f("log.host_desktop_failed", errMsg)
+        onCaptureError?(message)
+        onStatus?(message)
     }
 
     /// Start sharing a specific window (and its owning app's child windows).

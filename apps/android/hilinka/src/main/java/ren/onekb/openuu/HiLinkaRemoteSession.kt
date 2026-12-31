@@ -186,7 +186,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     private fun checkSession(request:JSONObject){check(connected&&expires>System.currentTimeMillis()/1000&&request.optString("target")==target&&request.optString("session_id")==sessionId){"远控会话已失效"}}
     private fun snapshot()=JSONObject().put("controller_supported",true).put("host_supported",true).put("host_running",hostRunning).put("host_pending",pending).put("error",error).put("sessions",JSONArray().apply {
-        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("frames_received",frames).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
+        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("error",desktop.optString("capture_error")).put("frames_received",frames).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
     })
     fun viewerStatus(token:Long,message:String){main.post {
         if(token!=generation)return@post

@@ -11,6 +11,8 @@ final class HiLinkaNativeDesktopSession {
     private var privacyScreen: HiLinkaPrivacyScreen?
     private let catalog = HostAppLibraryCatalog()
     private var capture: MultiWindowCaptureManager?
+    private let sleepPreventer = SleepPreventer()
+    private var displayObservers: [NSObjectProtocol] = []
     // 客户端在 start_session 之前发送设置；必须保留到采集器创建，避免首帧按原始分辨率发送。
     private var clientQuality: ClientStreamQualityConfig = .default
     private let generation = HostCaptureGeneration()
@@ -45,6 +47,16 @@ final class HiLinkaNativeDesktopSession {
             } catch { overlay.close(); throw error }
         }
         desktopControl.clearPrivacy = { [weak self] in self?.privacyScreen?.close(); self?.privacyScreen = nil }
+        // 嵌入宿主没有独立应用的电源回调，必须自行管理显示器休眠与恢复。
+        let notifications = NSWorkspace.shared.notificationCenter
+        displayObservers = [
+            notifications.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.capture?.handleDisplayDidSleep() }
+            },
+            notifications.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.capture?.handleDisplayDidWake() }
+            }
+        ]
         let events = controlGeneration
         bridge.onControlEvent = { [weak self] event in
             let generation = events.current
@@ -102,6 +114,7 @@ final class HiLinkaNativeDesktopSession {
                 let port = UInt16(exactly: input["port"] as? Int ?? 39481) ?? 39481
                 guard bridge.startHost(port: port, preferredPIN: code) != nil else { throw failure("无法启动私网被控监听") }
                 hostRunning = true
+                sleepPreventer.updateState(hostListening: true, activeClientConnected: false, preventDisplaySleepDuringSession: true)
             } else { stopHost() }
         case "connect":
             guard let target = input["target"] as? String, let code = input["access_code"] as? String else { throw failure("缺少目标设备或访问码") }
@@ -177,7 +190,16 @@ final class HiLinkaNativeDesktopSession {
                 }
                 manager.onTopologyChanged = { items in sender.sendWindowTopology(items, generation: generation, session: current) }
                 manager.onWindowContentInset = { [weak self] id, inset in self?.injector.setContentInset(for: id, inset: inset) }
-                manager.onStatus = { [weak self] status in self?.errorMessage = status }
+                // 只在本代采集会话中唤醒显示器；锁屏认证仍由系统处理。
+                let power = sleepPreventer
+                power.updateState(hostListening: hostRunning, activeClientConnected: true, preventDisplaySleepDuringSession: true)
+                manager.ensureDisplayAwakeForCapture = { await power.ensureDisplayAwake() }
+                manager.isDisplayEffectivelyAsleep = { power.isDisplayEffectivelyAsleep() }
+                manager.onCaptureError = { [weak self] message in
+                    guard generation.current == current, let self else { return }
+                    self.errorMessage = message ?? ""
+                    self.desktopControl.setCaptureError(message)
+                }
                 capture = manager
             }
             if let manager = capture {
@@ -196,7 +218,10 @@ final class HiLinkaNativeDesktopSession {
     }
 
     /// 结束客户端会话同时清除其画质配置，下一位客户端必须重新提供自己的设置。
-    private func stopCapture() { desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil; clientQuality = .default }
+    private func stopCapture() {
+        sleepPreventer.updateState(hostListening: hostRunning, activeClientConnected: false, preventDisplaySleepDuringSession: true)
+        errorMessage = ""
+        desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil; clientQuality = .default }
     private func stopHost() { hostRunning = false; bridge.stopHost(); stopCapture() }
     private func disconnect() { for viewer in viewers.values { viewer.disconnect() }; viewers.removeAll() }
     private func checkAuthorization() {
@@ -212,7 +237,13 @@ final class HiLinkaNativeDesktopSession {
         stopHost()
         disconnect()
     }
-    func shutdown() { expireAuthorization() }
+    /// 结束宿主时释放电源断言和观察者，不遗留常亮或阻止休眠状态。
+    func shutdown() {
+        expireAuthorization()
+        sleepPreventer.releaseAll()
+        for observer in displayObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        displayObservers.removeAll()
+    }
     var snapshot: [String: Any] {
         ["pid": ProcessInfo.processInfo.processIdentifier, "updated_at": Date().timeIntervalSince1970,
          "host_running": hostRunning, "screen_permission": CGPreflightScreenCaptureAccess(), "input_permission": AXIsProcessTrusted(),

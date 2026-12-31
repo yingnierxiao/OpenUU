@@ -16,6 +16,7 @@ final class HiLinkaHostDesktopControl {
     private var muted = false
     private var privacy = false
     private var pasteboardChange = NSPasteboard.general.changeCount
+    private var captureError = ""
     private var active = false
     private var epoch: UInt64 = 0
     private var lastState = Data()
@@ -114,9 +115,15 @@ final class HiLinkaHostDesktopControl {
         publish(force: true)
     }
 
+    /// 采集结果随现有桌面状态发送，避免控制端只得到连接成功而静默黑屏。
+    func setCaptureError(_ message: String?) {
+        captureError = message ?? ""
+        if active { publish() }
+    }
+
     /// 设备状态只包含非秘密元数据，剪贴板正文走独立原生响应。
     private func state() -> [String: Any] {
-        var result: [String: Any] = ["user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
+        var result: [String: Any] = ["capture_error": captureError, "user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
             "privacy_supported": true, "mute_supported": mute.supported, "lock_supported": AXIsProcessTrusted(), "challenge": challenge.value,
             "privacy": privacy, "mute": muted, "lock_on_exit": lockOnExit, "clipboard": clipboard]
         if let value = locked() { result["locked"] = value }
@@ -148,6 +155,7 @@ final class HiLinkaHostDesktopControl {
     /// 断开、撤权及退出都恢复音频和遮罩；用户设置了结束锁屏才锁屏。
     func finish() {
         epoch &+= 1; challenge.clear(); let shouldLock = active && lockOnExit
+        captureError = ""
         active = false; privacyPending = false; clipboard = false; lockOnExit = false; muted = false; privacy = false; lastState = Data()
         mute.restore(); clearPrivacy?()
         if shouldLock { lockScreen() }

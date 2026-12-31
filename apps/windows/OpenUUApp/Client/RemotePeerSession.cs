@@ -22,6 +22,9 @@ public enum RemoteSessionPhase
 public sealed class RemotePeerSession : ObservableBase, IDisposable
 {
     private long _hilinkaFrames;
+    /// <summary>远端采集失败独立于传输连接状态，恢复后由宿主显式清空。</summary>
+    private readonly OpenUU.HiLinkaNative.HiLinkaCaptureState _captureState = new();
+    internal string HiLinkaCaptureError => _captureState.Error;
     internal object[] HiLinkaWindows => _proxyWindows.Select(item => (object)new { window_id = item.Key,
         title = _knownWindows.TryGetValue(item.Key, out var window) ? window.Title : Alias }).ToArray();
 
@@ -563,6 +566,10 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
             {
                 switch (evt.Type)
                 {
+                    case "desktop_state":
+                        // 已认证控制通道只读取采集状态，不把桌面成功提示当成错误。
+                        if (_captureState.Receive(evt.DesktopJson)) OnStateMutated?.Invoke();
+                        break;
                     case "link_quality":
                     {
                         var tier = StreamNetworkTierExtensions.Parse(evt.LinkMode);
@@ -822,6 +829,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         bool? ephemeral = null,
         bool? persistPassword = null)
     {
+        _captureState.Clear();
         HiLinkaSessionId = Guid.NewGuid().ToString("N");
         string trimmedPassword = (password ?? "").Trim();
         IsEphemeral = ephemeral ?? noTrust;
@@ -841,6 +849,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void Disconnect()
     {
+        _captureState.Clear();
         Bridge.Disconnect();
         CleanupSessionWindows();
         ConnectingStartedAtUtc = null;

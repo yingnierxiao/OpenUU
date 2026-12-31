@@ -8,6 +8,8 @@ case "$NATIVE_ARCH" in
   *) echo "Native SDK requires arm64 or x86_64" >&2; exit 1 ;;
 esac
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+# Xcode 27 / macOS 27 对旧部署目标剥离后的过程宏报 LINKEDIT 未对齐；保留符号以生成可加载的构建依赖。
+export CARGO_PROFILE_RELEASE_STRIP=none
 export CFLAGS="${CFLAGS:-} -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
 cargo build --locked --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target "$NATIVE_TARGET"
 mkdir -p "$ROOT_DIR/target/release"

@@ -418,6 +418,9 @@ public sealed class WindowTopologyItem : IEquatable<WindowTopologyItem>
 
 public sealed class ControlEventMessage
 {
+    [JsonPropertyName("desktop_json")]
+    public string? DesktopJson { get; set; }
+
     [JsonPropertyName("type")]
     public string Type { get; set; } = "";
 

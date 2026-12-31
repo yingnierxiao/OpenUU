@@ -19,6 +19,7 @@ final class HiLinkaNativeViewer {
     private var stopped = false
     private(set) var connected = false
     private(set) var status = ""
+    private var captureError = ""
     private(set) var apps: [RemoteAppSummary] = []
 
     init(target: String, name: String, deviceName: String, profile: String) {
@@ -63,6 +64,12 @@ final class HiLinkaNativeViewer {
                     for id in Array(topology.keys) where !current.contains(id) { closeWindow(id, localClose:false) }
                     for item in items where topology[item.window_id] == nil && !closed.contains(item.window_id) { router.unsuppress(windowID:item.window_id) }
                     topology = Dictionary(items.map { ($0.window_id, $0) }, uniquingKeysWith: { _, latest in latest })
+                }
+                if event.type == "desktop_state", let json = event.desktop_json,
+                   let data = json.data(using: .utf8),
+                   let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let error = state["capture_error"] as? String {
+                    captureError = error
                 }
                 if event.type == "cursor" || event.type == "cursor_update", let kind = event.kind {
                     for surface in surfaces.values { surface.input.applyRemoteCursor(kind: kind) }
@@ -143,7 +150,7 @@ final class HiLinkaNativeViewer {
     }
 
     var snapshot: [String: Any] {
-        ["target": target, "session_id": sessionID, "name": name, "connected": connected, "status": status,
+        ["target": target, "session_id": sessionID, "name": name, "connected": connected, "status": status, "error": captureError,
          "frames_received": counters.snapshot(), "open_windows": sizes.count,
          "windows": sizes.sorted(by: { $0.key < $1.key }).map { id, size in ["window_id": id, "title": topology[id]?.title ?? name, "parent_window_id": topology[id]?.parent_window_id ?? 0, "kind": topology[id]?.kind ?? 0, "width": Int(size.0), "height": Int(size.1), "attached": surfaces[id]?.superview != nil,"input":surfaces[id]?.inputDiagnostics ?? [:]] as [String: Any] },
          "apps": apps.map { app in ["bundle_id": app.bundle_id, "name": app.name, "windows": app.windows.map { ["window_id": $0.window_id, "title": $0.title] }] }]
