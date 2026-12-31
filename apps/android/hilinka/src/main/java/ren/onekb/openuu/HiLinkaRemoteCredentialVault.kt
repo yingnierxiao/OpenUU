@@ -41,6 +41,10 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     /** 日志仅保留固定阶段和异常类型，不记录异常消息、密码或安全存储内容。 */
     private fun failed(stage:String,error:Exception,onResult:(String)->Unit) {
         Log.w("HiLinkaCredential",HiLinkaCredentialDiagnostic.failure(stage,error))
+        if(Build.VERSION.SDK_INT>=33) {
+            val cause=generateSequence<Throwable>(error){it.cause}.take(8).filterIsInstance<android.security.KeyStoreException>().firstOrNull()
+            if(cause!=null)Log.w("HiLinkaCredential","stage=$stage keystore_code=${cause.numericErrorCode} auth_required=${cause.requiresUserAuthentication()} transient=${cause.isTransientFailure} system=${cause.isSystemError} retry=${cause.retryPolicy}")
+        }
         onResult(if(stage=="deliver")"解锁请求发送失败，请重新连接后重试" else "受保护密码处理失败，请重试验证")
     }
 
