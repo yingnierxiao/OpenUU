@@ -9,6 +9,7 @@ internal static class Program
     /// <summary>覆盖单次使用、目标变化、撤权、超时和分帧边界。</summary>
     private static async Task Main()
     {
+        HiLinkaPipeDispatcherChecks.Run();
         var challenge = new HiLinkaUnlockChallenge();
         string value = challenge.Issue("owner", 1000);
         Check(challenge.Consume(value, "owner", 29_999), "有效授权可提交一次");

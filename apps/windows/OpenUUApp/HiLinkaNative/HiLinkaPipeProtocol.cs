@@ -23,17 +23,18 @@ internal static class HiLinkaPipeProtocol
     /// <summary>帧头是小端无符号长度，先校验再分配。</summary>
     internal static async Task<byte[]> ReadFrame(Stream stream, int limit, CancellationToken cancellation)
     {
-        var header = new byte[4]; await stream.ReadExactlyAsync(header, cancellation);
+        // 同步调用方运行在 STA；协议续体不能回到被等待占用的 UI 上下文。
+        var header = new byte[4]; await stream.ReadExactlyAsync(header, cancellation).ConfigureAwait(false);
         int length = BinaryPrimitives.ReadInt32LittleEndian(header);
         if (length < 0 || length > limit) throw new IOException("本机消息长度无效。");
-        var data = new byte[length]; await stream.ReadExactlyAsync(data, cancellation); return data;
+        var data = new byte[length]; await stream.ReadExactlyAsync(data, cancellation).ConfigureAwait(false); return data;
     }
 
     /// <summary>一条请求严格对应一条响应，不允许把任意读取当成完整消息。</summary>
     internal static async Task WriteFrame(Stream stream, byte[] data, CancellationToken cancellation)
     {
         var header = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
-        await stream.WriteAsync(header, cancellation); await stream.WriteAsync(data, cancellation); await stream.FlushAsync(cancellation);
+        await stream.WriteAsync(header, cancellation).ConfigureAwait(false); await stream.WriteAsync(data, cancellation).ConfigureAwait(false); await stream.FlushAsync(cancellation).ConfigureAwait(false);
     }
 
     /// <summary>凭据子协议字符串同样限长，避免本机恶意消息造成分配放大。</summary>
