@@ -27,6 +27,7 @@ struct ViewerState {
 
 /// 每次拨号使用独立身份实例和会话编号；画面直接交给 GStreamer，不经过网页 JSON。
 pub(super) struct NativeViewer {
+    pub(super) frame_input: Mutex<super::frame_input::FrameInput>,
     pub target: String,
     pub session_id: String,
     name: String,
@@ -133,6 +134,7 @@ impl NativeViewer {
             })
             .map_err(|error| error.to_string())?;
         let mut viewer = Self {
+            frame_input: Default::default(),
             name: input["name"].as_str().unwrap_or(&target).to_owned(),
             target,
             session_id: uuid::Uuid::new_v4().to_string(),

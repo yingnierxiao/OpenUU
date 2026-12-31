@@ -7,7 +7,7 @@ pub mod keycode;
 pub mod logging;
 pub mod media;
 pub mod models;
-#[cfg(feature = "native-sdk")]
+#[cfg(any(feature = "native-sdk", feature = "frame-sdk"))]
 pub mod native;
 #[cfg(feature = "desktop-ui")]
 pub mod ui;

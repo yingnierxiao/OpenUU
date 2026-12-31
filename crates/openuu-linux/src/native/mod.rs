@@ -1,5 +1,8 @@
 mod session;
+#[cfg(feature = "native-sdk")]
 mod surface;
+mod frame;
+mod frame_input;
 mod viewer;
 use serde_json::{json, Value};
 use session::NativeHostSession;
@@ -23,6 +26,7 @@ struct Handle {
     timer: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(feature = "native-sdk")]
 #[no_mangle]
 pub unsafe extern "C" fn hilinka_desktop_surface(
     handle: *mut c_void,

@@ -157,7 +157,8 @@ fn select_decoder_element(codec: u8) -> Option<&'static str> {
     candidates
         .iter()
         .copied()
-        .find(|&name| gst::ElementFactory::find(name).is_some())
+        // 允许部署与测试环境明确选择解码插件，不覆盖用户禁用的特性。
+        .find(|&name| gst::ElementFactory::find(name).is_some_and(|factory| factory.rank() != gst::Rank::NONE))
 }
 
 fn build_gst_decoder(

@@ -337,7 +337,7 @@ fn has_hevc_encoder() -> bool {
     }
     ["vah265lpenc", "vah265enc", "nvh265enc"]
         .iter()
-        .any(|&name| !is_encoder_failed(name) && gst::ElementFactory::find(name).is_some())
+        .any(|&name| !is_encoder_failed(name) && gst::ElementFactory::find(name).is_some_and(|factory| factory.rank() != gst::Rank::NONE))
 }
 
 pub(crate) fn build_encoder_candidates(
@@ -472,6 +472,9 @@ pub(crate) fn build_encoder_candidates(
         });
     }
 
+    // 尊重 GStreamer 显式禁用的插件，后续失败重试也不能重新启用 rank=NONE 的硬件。
+    all.retain(|candidate| gst::ElementFactory::find(candidate.name)
+        .is_some_and(|factory| factory.rank() != gst::Rank::NONE));
     if all.is_empty() {
         return Err(
             "No H.264/HEVC GStreamer encoder plugin found (install gstreamer1.0-plugins-bad / ugly)"

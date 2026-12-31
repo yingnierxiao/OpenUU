@@ -490,3 +490,19 @@ Android provides an H.264 controller and a MediaProjection host with user-enable
 iOS provides an AVSampleBufferDisplayLayer controller; system-wide input injection is outside this SDK's scope.
 Mobile video queues are bounded and recover at a keyframe. Disconnect revokes retiring session callbacks.
 See HiLinka's integration document for installed-client acceptance; library tests do not imply device acceptance.
+
+
+### Framework-free Linux viewer frames
+
+Embedded Rune clients build openuu-linux with --no-default-features --features frame-sdk.
+The hilinka_desktop_frame C ABI validates the authorized target/session/window and lends
+the newest RGBA buffer only during a synchronous callback. The caller owns its rendered copy;
+video never travels through JSON. frame_input supports mouse, key, scroll and explicit release.
+This feature does not require GTK; native-sdk remains available for existing GTK integrators.
+
+Validation covers codec roundtrip, a real isolated Xvfb mesh session, frame callbacks,
+stale authorization rejection, and paired XTest mouse/key release. Software codec tests set
+GST_PLUGIN_FEATURE_RANK explicitly; they do not validate NVENC. The WSL GStreamer 1.24
+NVENC plugin and the installed driver reject legacy presets, so hardware encoding needs
+separate runtime compatibility validation. Plugin rank NONE is respected for both encoding
+and decoding, including retries.

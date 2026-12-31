@@ -182,6 +182,19 @@ impl NativeHostSession {
                     }
                 }
             }
+            "frame_input" => {
+                let viewer = self.selected_viewer(&request)?;
+                let id = request["window_id"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("无效窗口编号")?;
+                viewer.decoder(id)?;
+                viewer
+                    .frame_input
+                    .lock()
+                    .map_err(|_| "输入状态已损坏")?
+                    .apply(&viewer.bridge, id, &request["input"])?;
+            }
             "status" => {}
             _ => return Err("不支持的原生远控操作".into()),
         }
@@ -193,7 +206,7 @@ impl NativeHostSession {
         )
     }
 
-    fn selected_viewer(&self, input: &Value) -> Result<&NativeViewer, String> {
+    pub(super) fn selected_viewer(&self, input: &Value) -> Result<&NativeViewer, String> {
         if self.lease <= now() {
             return Err("远控授权已到期".into());
         }
@@ -207,6 +220,7 @@ impl NativeHostSession {
         Ok(viewer)
     }
 
+    #[cfg(feature = "native-sdk")]
     pub unsafe fn surface(
         &mut self,
         parent: *mut std::ffi::c_void,

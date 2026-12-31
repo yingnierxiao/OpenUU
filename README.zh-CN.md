@@ -490,3 +490,16 @@ Android 提供 H.264 主控与系统 MediaProjection 被控，输入须由用户
 iOS 提供 AVSampleBufferDisplayLayer 主控。iOS 系统级被控触控不属于此 SDK 的支持范围。
 手机端视频队列有界，丢帧后等待关键帧，旧连接回调在断开时失效。
 完整客户端验收状态以 HiLinka 集成文档为准；库测试不等同于安装验收。
+
+
+### 不依赖界面框架的 Linux 观看帧
+
+Rune 内嵌客户端通过 --no-default-features --features frame-sdk 构建 openuu-linux。
+hilinka_desktop_frame C 接口先校验目标、会话和窗口授权，仅在同步回调期间借出最新 RGBA
+缓冲。调用方持有用于绘制的副本；视频不经过 JSON。frame_input 支持鼠标、按键、滚轮和显式释放。
+该特性不需要 GTK；已有 GTK 接入方仍可使用 native-sdk。
+
+验证覆盖编解码往返、独立 Xvfb 的真实私网会话、帧回调、过期会话拒绝，以及 XTest 鼠标与按键成对释放。
+软件编解码测试显式设置 GST_PLUGIN_FEATURE_RANK，不代表 NVENC 通过。当前 WSL 的 GStreamer
+1.24 NVENC 插件与显卡驱动拒绝旧预设，硬件编码仍需独立验证运行环境兼容性。
+编码与解码均尊重 rank NONE 的显式插件禁用，失败重试也不重新启用。
