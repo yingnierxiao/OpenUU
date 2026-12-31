@@ -233,6 +233,23 @@ if ($NativeComponent) {
     try {
         & $msvcCl.Source /nologo /O2 /MD /EHsc /std:c++17 /utf-8 /LD /DUNICODE /D_UNICODE "/I$hostHeaders" $loaderSource "/Fe:$(Join-Path $publishDir 'hilinka_remote_native.dll')" ole32.lib
         if ($LASTEXITCODE -ne 0) { throw "Native hosting loader build failed." }
+        $credentialRoot = Join-Path $RootDir 'apps\windows\credential-provider'
+        $credentialSources = @('HiLinkaUnlockProtocol.cpp', 'HiLinkaCredential.cpp', 'HiLinkaCredentialProvider.cpp', 'HiLinkaCredentialFactory.cpp') | ForEach-Object { Join-Path $credentialRoot $_ }
+        & $msvcCl.Source /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /LD /DUNICODE /D_UNICODE @credentialSources "/Fe:$(Join-Path $publishDir 'hilinka_credential_provider.dll')" ole32.lib shlwapi.lib advapi32.lib secur32.lib credui.lib /link /EXPORT:DllGetClassObject,PRIVATE /EXPORT:DllCanUnloadNow,PRIVATE
+        if ($LASTEXITCODE -ne 0) { throw "HiLinka credential provider build failed." }
+        # 使用真实序列化实现执行虚构凭据回归，不注册组件，也不提交系统登录。
+        $credentialTests = Join-Path $RootDir 'build\credential-serialization-tests.exe'
+        & $msvcCl.Source /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /DUNICODE /D_UNICODE (Join-Path $credentialRoot 'HiLinkaUnlockProtocol.cpp') (Join-Path $credentialRoot 'HiLinkaSerializationTests.cpp') "/Fe:$credentialTests" ole32.lib shlwapi.lib advapi32.lib secur32.lib credui.lib
+        if ($LASTEXITCODE -ne 0) { throw "HiLinka serialization tests build failed." }
+        & $credentialTests
+        if ($LASTEXITCODE -ne 0) { throw "HiLinka serialization regression failed." }
+        $providerTests = Join-Path $RootDir 'build\credential-provider-contract-tests.exe'
+        & $msvcCl.Source /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /DUNICODE /D_UNICODE @credentialSources (Join-Path $credentialRoot 'HiLinkaProviderContractTests.cpp') "/Fe:$providerTests" ole32.lib shlwapi.lib advapi32.lib secur32.lib credui.lib
+        if ($LASTEXITCODE -ne 0) { throw "HiLinka provider contract tests build failed." }
+        & $providerTests
+        if ($LASTEXITCODE -ne 0) { throw "HiLinka provider contract regression failed." }
+
+
     } finally { Pop-Location }
     # 链接器导入库只用于开发，不进入客户端资源目录。
     Get-ChildItem $publishDir -File | Where-Object { $_.Extension -in '.lib', '.exp', '.pdb' } | Remove-Item -Force

@@ -77,6 +77,13 @@ public sealed unsafe class OpenUUBridge : IDisposable
         OpenUUNativeMethods.openuu_set_audio_callback(_runtime, StaticAudioCb, GCHandle.ToIntPtr(_selfHandle));
     }
 
+    /// <summary>仅发送本机生成的受限桌面状态，不记录凭据控制正文。</summary>
+    public void SendDesktopState(string json)
+    {
+        if (!_disposed && _runtime != IntPtr.Zero && OpenUUNativeMethods.openuu_send_desktop_state(_runtime, json) != 0)
+            OpenUULogger.Shared.Warn("HOST", "Authenticated desktop state could not be sent; the session may have ended.");
+    }
+
     public bool ConfigureMesh(string json) => !_disposed && _runtime != IntPtr.Zero && OpenUUNativeMethods.openuu_mesh_configure(_runtime, json) == 0;
 
     public string? MeshIdentityJson()

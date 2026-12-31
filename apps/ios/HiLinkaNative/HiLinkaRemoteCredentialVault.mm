@@ -24,7 +24,7 @@
 /// 首次安全输入后验证生物识别，再使用 biometryCurrentSet 创建本机 Keychain 条目。
 - (void)authenticate:(NSString *)scope presenter:(UIViewController *)presenter valid:(BOOL (^)(void))valid secret:(void (^)(NSData *))secret result:(void (^)(NSString *))result {
     [self cancel];NSUInteger token=_generation;
-    LAContext *context=[LAContext new];context.localizedFallbackTitle=@"";NSError *error=nil;
+    LAContext *context=[LAContext new];context.localizedFallbackTitle=@"";context.touchIDAuthenticationAllowableReuseDuration=0;NSError *error=nil;
     if(![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&error]||!valid()){result(@"请先启用本机指纹或面容；远端必须保持锁屏授权有效");return;}
     _context=context;
     __weak HiLinkaRemoteCredentialVault *weak=self;
@@ -32,11 +32,12 @@
     if([self saved:scope]){
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             NSMutableDictionary *query=[self query:scope];query[(__bridge id)kSecReturnData]=@YES;query[(__bridge id)kSecUseAuthenticationContext]=context;context.localizedReason=@"验证后解锁当前远端设备";
-            CFTypeRef raw=NULL;OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&raw);NSData *value=CFBridgingRelease(raw);
+            CFTypeRef raw=NULL;OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&raw);NSData *rawValue=CFBridgingRelease(raw);NSMutableData *value=[rawValue mutableCopy];
             dispatch_async(dispatch_get_main_queue(),^{
-                if(token!=self->_generation||!valid())return;
-                if(status==errSecSuccess&&value.length<=1024)secret(value);else result(@"验证已取消，或受保护密码已失效，请重新保存");
-                [self cancel];
+                @try {
+                    if(token!=self->_generation||!valid())return;
+                    if(status==errSecSuccess&&value.length>0&&value.length<=1024)secret(value);else result(@"验证已取消，或受保护密码已失效，请重新保存");
+                } @finally { [value resetBytesInRange:NSMakeRange(0,value.length)];if(token==self->_generation)[self cancel]; }
             });
         });return;
     }

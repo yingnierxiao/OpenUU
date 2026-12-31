@@ -168,6 +168,12 @@ static UIView *hilinka_overlay_root(void) {
         if([next[@"action"] isEqual:@"clipboard"]){if([_desktop[@"clipboard"] boolValue]&&[_desktop[@"locked"] isEqual:@NO]&&[next[@"text"] lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=65536){_lastClipboard=next[@"text"];UIPasteboard.generalPasteboard.string=_lastClipboard;_pasteboardChange=UIPasteboard.generalPasteboard.changeCount;}return;}
         if(![_desktop[@"challenge"] isEqual:next[@"challenge"]]||![_desktop[@"user"] isEqual:next[@"user"]]||![next[@"locked"] boolValue])[_vault cancel];
         _desktop=next;if([next[@"locked"] isEqual:@NO])_promptedForLock=NO;
+        // 提交成功与系统已解锁分开显示，认证失败后不自动重发密码。
+        if([next[@"unlock_state"] isEqual:@"submitted"])_status=@"已提交解锁，正在等待系统确认";
+        else if([next[@"unlock_state"] isEqual:@"succeeded"]&&[next[@"locked"] isEqual:@NO])_status=@"远端已解锁";
+        else if([next[@"unlock_state"] isEqual:@"failed"])_status=[next[@"message"] length]?next[@"message"]:@"系统未能解锁，请检查密码后重新验证";
+
+        if([next[@"ok"] isEqual:@NO])_status=[next[@"message"] length]?next[@"message"]:@"远端拒绝操作，请刷新状态后重试";
         if(_pendingUnlock&&[next[@"request_id"] isEqual:_pendingUnlock]){_pendingUnlock=nil;[self unlock];}else [self maybeAutoUnlock];return;
     }
 if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([event[@"type"] isEqual:@"cursor"]||[event[@"type"] isEqual:@"cursor_update"]){_cursorKind=event[@"kind"]?:@"arrow";for(HiLinkaRemoteSurface *view in _surfaces.allValues)[view cursorKind:_cursorKind];}}
@@ -189,7 +195,7 @@ if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([even
 }
 /// 页面只能读取非秘密白名单，不能取得用户、单次挑战或剪贴板正文。
 - (NSDictionary *)publicDesktop {
-    NSMutableDictionary *result=[NSMutableDictionary new];for(NSString *key in @[@"locked",@"unlock_supported",@"clipboard_supported",@"privacy_supported",@"mute_supported",@"lock_supported",@"privacy",@"mute",@"lock_on_exit",@"clipboard",@"message"])if(_desktop[key])result[key]=_desktop[key];
+    NSMutableDictionary *result=[NSMutableDictionary new];for(NSString *key in @[@"locked",@"unlock_supported",@"unlock_state",@"clipboard_supported",@"privacy_supported",@"mute_supported",@"lock_supported",@"privacy",@"mute",@"lock_on_exit",@"clipboard",@"message"])if(_desktop[key])result[key]=_desktop[key];
     result[@"credential_saved"]=@([_desktop[@"user"] length]>0&&[_vault saved:[_peerScope stringByAppendingFormat:@"|%@",_desktop[@"user"]]]);return result;
 }
 /// 画质通过现有协议发往主机，手机保持 H.264 解码。
@@ -201,7 +207,7 @@ if([event[@"type"] isEqual:@"list_apps_resp"])_apps=event[@"apps"]?:@[];if([even
 /// 网页仅选择操作，系统密码和剪贴板只在原生读取。
 - (void)desktopAction:(NSDictionary *)request {
     NSString *operation=request[@"operation"];
-    if([operation isEqual:@"unlock"]){_promptedForLock=YES;[_vault cancel];_pendingUnlock=NSUUID.UUID.UUIDString;[self sendDesktop:@{@"action":@"status",@"request_id":_pendingUnlock}];}
+    if([operation isEqual:@"unlock"]){if([_desktop[@"unlock_state"] isEqual:@"submitted"]){_status=@"正在等待远端系统确认";return;}_promptedForLock=YES;[_vault cancel];_pendingUnlock=NSUUID.UUID.UUIDString;[self sendDesktop:@{@"action":@"status",@"request_id":_pendingUnlock}];}
     else if([operation isEqual:@"forget_credential"]){[_vault forget:[_peerScope stringByAppendingFormat:@"|%@",_desktop[@"user"]]];}
     else if([operation isEqual:@"clipboard_push"]){if([_desktop[@"clipboard"] boolValue]&&[_desktop[@"locked"] isEqual:@NO]){NSString *text=UIPasteboard.generalPasteboard.string;if(text&&[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=65536)[self sendDesktop:@{@"action":@"clipboard_push",@"text":text}];}}
     else if([@[@"status",@"lock",@"lock_on_exit",@"clipboard",@"clipboard_pull",@"mute",@"privacy"] containsObject:operation]){[self sendDesktop:@{@"action":operation,@"enabled":@([request[@"enabled"] boolValue]),@"request_id":NSUUID.UUID.UUIDString}];}

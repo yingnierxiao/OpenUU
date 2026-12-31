@@ -17,6 +17,9 @@ final class HiLinkaHostDesktopControl {
     private var privacy = false
     private var pasteboardChange = NSPasteboard.general.changeCount
     private var captureError = ""
+    private var unlockState = "idle"
+    private var unlockMessage = ""
+    private var unlockSubmittedAt: TimeInterval = 0
     private var active = false
     private var epoch: UInt64 = 0
     private var lastState = Data()
@@ -59,7 +62,18 @@ final class HiLinkaHostDesktopControl {
         guard active else { return }
         if !mute.tick() { muted = false; mute.restore() }
         let current = locked()
-        if current != lastLocked { challenge.clear(); lastLocked = current }
+        if current != lastLocked {
+            challenge.clear(); lastLocked = current
+            // 新一轮锁屏不能沿用上次成功或失败提示，也不能继承旧提交。
+            if current == true { unlockState = "idle"; unlockMessage = ""; unlockSubmittedAt = 0 }
+        }
+        // 提交密码仅表示交给系统；必须观察到同用户会话解锁才报告成功，失败绝不自动重试。
+        if unlockState == "submitted" {
+            if current == false { unlockState = "succeeded"; unlockMessage = "远端已解锁" }
+            else if ProcessInfo.processInfo.systemUptime - unlockSubmittedAt >= 15 {
+                unlockState = "failed"; unlockMessage = "系统未确认解锁，请检查密码后重新验证"
+            }
+        }
         if clipboard, current == false, NSPasteboard.general.changeCount != pasteboardChange {
             pasteboardChange = NSPasteboard.general.changeCount
             sendClipboard()
@@ -74,16 +88,18 @@ final class HiLinkaHostDesktopControl {
         let request = input["request_id"] as? String ?? ""
         switch action {
         case "status":
-            if secureField() != nil { _ = challenge.issue(user: NSUserName(), now: ProcessInfo.processInfo.systemUptime) }
+            if unlockState != "submitted", secureField() != nil { _ = challenge.issue(user: NSUserName(), now: ProcessInfo.processInfo.systemUptime) }
             reply(request, "", ok: true); return
         case "unlock":
             let valid = challenge.consume(value: input["challenge"] as? String ?? "", user: input["user"] as? String ?? "", now: ProcessInfo.processInfo.systemUptime)
-            guard valid, let field = secureField(), let secret = input["secret"] as? String, !secret.isEmpty, secret.utf8.count <= 1024 else { reply(request, "锁屏状态或解锁授权已变化，请重新验证", ok: false); return }
+            guard valid, unlockState != "submitted", let field = secureField(), let secret = input["secret"] as? String, !secret.isEmpty, secret.utf8.count <= 1024 else { reply(request, "锁屏状态或解锁授权已变化，请重新验证", ok: false); return }
             guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, secret as CFString) == .success,
                   locked() == true, let current = secureField(), CFEqual(field, current) else { reply(request, "系统拒绝安全密码输入", ok: false); return }
             CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true)?.post(tap: .cghidEventTap)
             CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)?.post(tap: .cghidEventTap)
-            reply(request, "已提交解锁，请等待主机状态确认", ok: true)
+            unlockState = "submitted"; unlockSubmittedAt = ProcessInfo.processInfo.systemUptime
+            unlockMessage = "已提交解锁，正在等待系统确认"
+            reply(request, unlockMessage, ok: true)
         case "lock": lockScreen()
         case "lock_on_exit": lockOnExit = input["enabled"] as? Bool == true
         case "clipboard": clipboard = input["enabled"] as? Bool == true; pasteboardChange = NSPasteboard.general.changeCount
@@ -123,7 +139,7 @@ final class HiLinkaHostDesktopControl {
 
     /// 设备状态只包含非秘密元数据，剪贴板正文走独立原生响应。
     private func state() -> [String: Any] {
-        var result: [String: Any] = ["capture_error": captureError, "user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
+        var result: [String: Any] = ["capture_error": captureError, "unlock_state": unlockState, "message": unlockMessage, "user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
             "privacy_supported": true, "mute_supported": mute.supported, "lock_supported": AXIsProcessTrusted(), "challenge": challenge.value,
             "privacy": privacy, "mute": muted, "lock_on_exit": lockOnExit, "clipboard": clipboard]
         if let value = locked() { result["locked"] = value }
@@ -155,7 +171,7 @@ final class HiLinkaHostDesktopControl {
     /// 断开、撤权及退出都恢复音频和遮罩；用户设置了结束锁屏才锁屏。
     func finish() {
         epoch &+= 1; challenge.clear(); let shouldLock = active && lockOnExit
-        captureError = ""
+        captureError = ""; unlockState = "idle"; unlockMessage = ""; unlockSubmittedAt = 0
         active = false; privacyPending = false; clipboard = false; lockOnExit = false; muted = false; privacy = false; lastState = Data()
         mute.restore(); clearPrivacy?()
         if shouldLock { lockScreen() }

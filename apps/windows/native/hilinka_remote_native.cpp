@@ -14,6 +14,8 @@ using CreateFn = void* (__cdecl*)(const char*, const char*);
 using ActionFn = char* (__cdecl*)(void*, const char*);
 using SurfaceFn = char* (__cdecl*)(void*, void*, const char*);
 static SurfaceFn managed_surface = nullptr;
+using ServiceFn = int (__cdecl*)(const char*);
+static ServiceFn managed_service = nullptr;
 using LastErrorFn = char* (__cdecl*)();
 using DestroyFn = void (__cdecl*)(void*);
 static LastErrorFn managed_last_error = nullptr;
@@ -56,6 +58,7 @@ static void initialize_native() {
     const wchar_t* type = L"OpenUU.HiLinkaNative.HiLinkaNativeRuntime, OpenUU";
     if (load(assembly.c_str(), type, L"Create", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_create)) != 0 ||
         load(assembly.c_str(), type, L"Action", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_action)) != 0 ||
+        load(assembly.c_str(), type, L"WindowsService", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_service)) != 0 ||
         load(assembly.c_str(), type, L"Surface", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_surface)) != 0 ||
         load(assembly.c_str(), type, L"LastError", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_last_error)) != 0 ||
         load(assembly.c_str(), type, L"Destroy", UNMANAGEDCALLERSONLY_METHOD, nullptr, reinterpret_cast<void**>(&managed_destroy)) != 0) {
@@ -90,4 +93,10 @@ extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_last_error() {
 
 extern "C" __declspec(dllexport) char* __cdecl hilinka_desktop_surface(void* handle, void* parent, const char* request) {
     return managed_surface && handle ? managed_surface(handle,parent,request) : nullptr;
+}
+
+// 仅供同安装目录内的正式助手调用，SCM 和账户权限由托管入口再次核验。
+extern "C" __declspec(dllexport) int __cdecl hilinka_windows_service(const char* mode) {
+    try { std::call_once(initialize_once, initialize_native); return managed_service && mode ? managed_service(mode) : 1; }
+    catch (...) { return 1; }
 }

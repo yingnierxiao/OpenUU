@@ -12,14 +12,14 @@ using OpenUU.Shared;
 
 public static class OpenUUServiceConstants
 {
-    public const string ServiceName = "OpenUUService";
-    public const string ServiceDisplayName = "OpenUU Remote Desktop Host Service";
+    public static string ServiceName => OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? "HiLinkaRemoteService" : "OpenUUService";
+    public static string ServiceDisplayName => OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? "HiLinka Remote Desktop Service" : "OpenUU Remote Desktop Host Service";
     public const string ServiceDescription =
         "Provides unattended remote access, Windows lock screen unlock (Winlogon), and UAC secure desktop control for OpenUU.";
 
     public const string PipeName = "OpenUU.HostService.v1";
-    public const string HostStopEventName = @"Global\OpenUU.ServiceHost.Stop.v1";
-    public const string TriggerSasEventName = @"Global\OpenUU.Service.TriggerSAS.v1";
+    public static string HostStopEventName => OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? @"Global\HiLinka.RemoteHost.Stop.v1" : @"Global\OpenUU.ServiceHost.Stop.v1";
+    public static string TriggerSasEventName => OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? @"Global\HiLinka.RemoteHost.TriggerSAS.v1" : @"Global\OpenUU.Service.TriggerSAS.v1";
 
     public static string ProgramDataConfigDir
     {
@@ -28,7 +28,7 @@ public static class OpenUUServiceConstants
             string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
             if (string.IsNullOrWhiteSpace(baseDir))
                 baseDir = Environment.GetEnvironmentVariable("ProgramData") ?? @"C:\ProgramData";
-            return Path.Combine(baseDir, "OpenUU");
+            return Path.Combine(baseDir, OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? "HiLinkaRemoteService" : "OpenUU");
         }
     }
 
@@ -39,6 +39,14 @@ public static class OpenUUServiceConstants
 
     public static void EnsureProgramDataDirectories()
     {
+        if (OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled)
+        {
+            // 在创建任何缓存、日志或身份文件前建立私有边界，拒绝既有不可信目录。
+            OpenUU.HiLinkaNative.HiLinkaServiceStorage.EnsureDirectory(ProgramDataConfigDir);
+            OpenUU.HiLinkaNative.HiLinkaServiceStorage.EnsureDirectory(ProgramDataCacheDir);
+            OpenUU.HiLinkaNative.HiLinkaServiceStorage.EnsureDirectory(ProgramDataLogDir);
+            return;
+        }
         Directory.CreateDirectory(ProgramDataConfigDir);
         Directory.CreateDirectory(ProgramDataCacheDir);
         Directory.CreateDirectory(ProgramDataLogDir);
@@ -48,6 +56,11 @@ public static class OpenUUServiceConstants
             var dirInfo = new DirectoryInfo(ProgramDataConfigDir);
             var sec = dirInfo.GetAccessControl();
             sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            if (OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled)
+            {
+                sec.SetOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null));
+                foreach (FileSystemAccessRule rule in sec.GetAccessRules(true, false, typeof(SecurityIdentifier))) sec.RemoveAccessRuleSpecific(rule);
+            }
             sec.AddAccessRule(new FileSystemAccessRule(
                 new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
                 FileSystemRights.FullControl,
@@ -64,7 +77,7 @@ public static class OpenUUServiceConstants
             ));
             dirInfo.SetAccessControl(sec);
         }
-        catch
+        catch when (!OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled)
         {
             // Keep existing ACL if running without privilege to rewrite security descriptors.
         }

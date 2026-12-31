@@ -148,7 +148,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     /** 网页只能读取安全状态白名单，挑战、用户标识和剪贴板正文只留在原生。 */
     private fun publicDesktop()=JSONObject().apply {
-        for(key in arrayOf("locked","unlock_supported","clipboard_supported","privacy_supported","mute_supported","lock_supported","privacy","mute","lock_on_exit","clipboard","message"))if(desktop.has(key))put(key,desktop.get(key))
+        for(key in arrayOf("locked","unlock_supported","unlock_state","clipboard_supported","privacy_supported","mute_supported","lock_supported","privacy","mute","lock_on_exit","clipboard","message"))if(desktop.has(key))put(key,desktop.get(key))
         put("credential_saved",desktop.optString("user").isNotEmpty()&&vault.saved(peerScope+"|"+desktop.optString("user")))
     }
     /** 画质通过已有可靠控制协议生效，解码仍固定 H.264。 */
@@ -158,7 +158,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     /** 只接受明确的原生操作名称，网页不得提交密码、目标或剪贴板正文。 */
     private fun desktopAction(operation:String,enabled:Boolean){
         when(operation){
-            "unlock"->{promptedForLock=true;vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
+            "unlock"->{if(desktop.optString("unlock_state")=="submitted"){status="正在等待远端系统确认";return};promptedForLock=true;vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
             "forget_credential"->{vault.forget(peerScope+"|"+desktop.optString("user"));status="已删除本机保存的密码"}
             "clipboard_push"->clipboard.push()
             "status","lock","lock_on_exit","clipboard","clipboard_pull","mute","privacy"->sendDesktop(JSONObject().put("action",operation).put("enabled",enabled).put("request_id",UUID.randomUUID().toString()))
@@ -204,6 +204,13 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 if(next.optString("action")=="clipboard"){clipboard.receive(next.optString("text"));return@post}
                 if(desktop.optString("challenge")!=next.optString("challenge")||desktop.optString("user")!=next.optString("user")||!next.optBoolean("locked"))vault.cancel()
                 desktop=next;if(next.has("locked")&&!next.optBoolean("locked"))promptedForLock=false;clipboard.enable(next.optBoolean("clipboard"))
+                // 只有主机确认已解锁才显示成功；密码拒绝和超时都交给用户主动重试。
+                when(next.optString("unlock_state")){
+                    "submitted"->status="已提交解锁，正在等待系统确认"
+                    "succeeded"->if(next.has("locked")&&!next.optBoolean("locked"))status="远端已解锁"
+                    "failed"->status=next.optString("message").ifBlank{"系统未能解锁，请检查密码后重新验证"}
+                }
+                if(next.has("ok")&&!next.optBoolean("ok"))status=next.optString("message").ifBlank{"远端拒绝操作，请刷新状态后重试"}
                 if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}else maybeAutoUnlock()
             }
             "list_apps_resp"->apps=event.optJSONArray("apps")?:JSONArray()

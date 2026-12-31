@@ -5,6 +5,9 @@ namespace OpenUU.Shared;
 internal static unsafe class OpenUUNativeMethods
 {
     private const string CoreDll = "openuu_core";
+    // 桌面状态和凭据命令始终走已有认证控制通道。
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_desktop_state(IntPtr runtime, [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_mesh_enable(IntPtr runtime);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]

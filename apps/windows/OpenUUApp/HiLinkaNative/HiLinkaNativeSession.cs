@@ -10,12 +10,16 @@ namespace OpenUU.HiLinkaNative;
 internal sealed class HiLinkaNativeSession : IDisposable
 {
     private readonly AppState _state;
+    private readonly string _directory, _name;
+    private HiLinkaHostProxy? _hostProxy;
+    private bool _systemHostRunning;
     private string _binding = "";
     private long _leaseExpiresAt;
     private readonly DispatcherTimer _leaseTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     internal HiLinkaNativeSession(string directory, string name)
     {
+        _directory = directory; _name = name;
         HiLinkaRemoteContext.InitializeEmbedded(directory, name);
         _state = new AppState(directory);
         _leaseTimer.Tick += (_, _) => CheckAuthorization();
@@ -24,6 +28,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
     internal object Action(JsonElement request)
     {
         CheckAuthorization();
+        if (_hostProxy is { IsConnected: false }) { _hostProxy.Dispose(); _hostProxy = null; _systemHostRunning = false; }
         switch (request.GetProperty("action").GetString())
         {
             case "identity":
@@ -34,6 +39,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 var binding = profile.TryGetProperty("local_ip", out var address) ? address.GetString() ?? "" : "";
                 if (_binding != binding)
                 {
+                    _hostProxy?.Dispose(); _hostProxy = null; _systemHostRunning = false;
                     if (_state.IsHostRunning) _state.StopHostService();
                     _state.DisconnectAllClientSessions();
                 }
@@ -43,6 +49,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 if (!valid || !profile.TryGetProperty("lease_expires_at", out var expiry) ||
                     !expiry.TryGetInt64(out var expiresAt) || expiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                 {
+                    _hostProxy?.Dispose(); _hostProxy = null; _systemHostRunning = false;
                     _leaseExpiresAt = 0;
                     _leaseTimer.Stop();
                     if (_state.IsHostRunning) _state.StopHostService();
@@ -51,18 +58,22 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 }
                 _leaseExpiresAt = expiresAt;
                 _leaseTimer.Start();
-                if (!profile.GetProperty("host_enabled").GetBoolean() && _state.IsHostRunning) _state.StopHostService();
+                if (profile.GetProperty("host_enabled").GetBoolean() && _hostProxy == null)
+                {
+                    try { _hostProxy = new HiLinkaHostProxy(_directory, _name); }
+                    catch { throw new InvalidOperationException("Windows 系统被控服务不可用，请使用包含锁屏组件的正式安装包修复安装。"); }
+                }
+                if (_hostProxy != null) _systemHostRunning = SendHost(request).GetProperty("host_running").GetBoolean();
                 break;
             case "host":
                 if (request.GetProperty("enabled").GetBoolean())
                 {
                     if (_leaseExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                         throw new InvalidOperationException("远控私网授权已失效。");
-                    _state.HostPin = request.GetProperty("access_code").GetString() ?? "";
-                    _state.HostPort = request.GetProperty("port").GetUInt16();
-                    if (!_state.StartHost()) throw new InvalidOperationException("无法启动私网被控监听。");
+                    if (_hostProxy == null) throw new InvalidOperationException("系统被控服务尚未获得私网授权。");
+                    _systemHostRunning = SendHost(request).GetProperty("host_running").GetBoolean();
                 }
-                else _state.StopHostService();
+                else if (_hostProxy != null) _systemHostRunning = SendHost(request).GetProperty("host_running").GetBoolean();
                 break;
             case "connect":
                 if (_leaseExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
@@ -89,14 +100,23 @@ internal sealed class HiLinkaNativeSession : IDisposable
                     ?? throw new InvalidOperationException("无效的远端应用。");
                 client.OpenApp(app);
                 break;
-            case "status": break;
+            case "status":
+                if (_hostProxy != null) _systemHostRunning = SendHost(request).GetProperty("host_running").GetBoolean();
+                break;
             default: throw new InvalidOperationException("不支持的原生远控操作。");
         }
-        return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _state.IsHostRunning,
+        return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _systemHostRunning,
             sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, session_id = session.HiLinkaSessionId, name = session.Alias, connected = session.IsConnected, windows = session.HiLinkaWindows,
                 status = session.StatusMessage, error = string.IsNullOrEmpty(session.HiLinkaCaptureError) ? session.ErrorMessage : session.HiLinkaCaptureError, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
                 apps = session.RemoteApps.Select(app => new { bundle_id = app.BundleId, name = app.Name,
                     windows = app.Windows.Select(window => new { window_id = window.WindowId, title = window.Title }) }) }).ToArray(), error = "" };
+    }
+
+    /// <summary>服务错误立即撤销主进程缓存，下次有效配置可重连，但不退回普通权限被控。</summary>
+    private JsonElement SendHost(JsonElement input)
+    {
+        try { return (_hostProxy ?? throw new InvalidOperationException("系统被控服务未连接。")).Send(input); }
+        catch { _hostProxy?.Dispose(); _hostProxy = null; _systemHostRunning = false; throw; }
     }
 
     private RemotePeerSession Selected(JsonElement request) {
@@ -112,6 +132,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
     {
         if (_leaseExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return;
         _leaseTimer.Stop();
+        _hostProxy?.Dispose(); _hostProxy = null; _systemHostRunning = false;
         if (_state.IsHostRunning) _state.StopHostService();
         _state.DisconnectAllClientSessions();
     }
@@ -119,6 +140,6 @@ internal sealed class HiLinkaNativeSession : IDisposable
     public void Dispose()
     {
         _leaseTimer.Stop();
-        _state.Dispose();
+        _hostProxy?.Dispose(); _hostProxy = null; _state.Dispose();
     }
 }

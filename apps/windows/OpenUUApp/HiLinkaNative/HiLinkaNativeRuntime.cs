@@ -11,6 +11,17 @@ public static class HiLinkaNativeRuntime
 {
     [ThreadStatic] private static string? _lastError;
 
+    /// <summary>被控媒体仍使用专用 STA；服务不创建主窗口或独立客户端界面。</summary>
+    internal static Dispatcher ServiceDispatcher => Ui.Value;
+
+    /// <summary>由正式助手进入 SCM 或交互会话服务角色，网页与远端不能调用此入口。</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int WindowsService(nint mode)
+    {
+        try { return HiLinkaHostServiceEntry.Run(Marshal.PtrToStringUTF8(mode) ?? ""); }
+        catch { return 1; }
+    }
+
     private static readonly Lazy<Dispatcher> Ui = new(() =>
     {
         var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);

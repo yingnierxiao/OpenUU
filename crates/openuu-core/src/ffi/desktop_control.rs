@@ -5,7 +5,10 @@ fn validate(json: &str, command: bool) -> bool {
     if json.len() > 70_000 { return false; }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return false; };
     let Some(object) = value.as_object() else { return false; };
-    if !object.keys().all(|key| matches!(key.as_str(), "action"|"request_id"|"challenge"|"user"|"secret"|"text"|"enabled"|"locked"|"unlock_supported"|"clipboard_supported"|"privacy_supported"|"mute_supported"|"lock_supported"|"privacy"|"mute"|"lock_on_exit"|"clipboard"|"message"|"ok")) { return false; }
+    if !object.keys().all(|key| matches!(key.as_str(), "action"|"request_id"|"challenge"|"user"|"secret"|"text"|"enabled"|"locked"|"unlock_supported"|"clipboard_supported"|"privacy_supported"|"mute_supported"|"lock_supported"|"privacy"|"mute"|"lock_on_exit"|"clipboard"|"message"|"ok"|"capture_error"|"unlock_state")) { return false; }
+    // 状态扩展仍然有界；错误与解锁结果不能携带任意结构或秘密字段。
+    if object.get("capture_error").is_some_and(|value| value.as_str().is_none_or(|text| text.len() > 4096)) { return false; }
+    if object.get("unlock_state").is_some_and(|value| !matches!(value.as_str(), Some("idle"|"submitted"|"succeeded"|"failed"))) { return false; }
     if command {
         let action = value["action"].as_str().unwrap_or("");
         if !matches!(action, "status"|"unlock"|"lock"|"lock_on_exit"|"clipboard"|"clipboard_push"|"clipboard_pull"|"mute"|"privacy"|"end") { return false; }
@@ -37,6 +40,13 @@ unsafe fn send(rt: *mut OpenUURuntime, json: *const c_char, command: bool) -> i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 真实宿主状态必须整体通过校验，否则锁屏与解锁能力会随采集错误一起丢失。
+    #[test]
+    fn host_capture_and_unlock_state_are_deliverable() {
+        assert!(validate(r#"{"capture_error":"","locked":true,"user":"test","unlock_supported":true,"challenge":"once","unlock_state":"submitted","message":"等待系统确认"}"#, false));
+        assert!(!validate(r#"{"capture_error":"","secret":"must-not-return"}"#, false));
+    }
+
     /// 回归普通命令不能夹带凭据，响应不能回显密码，日志不能输出秘密。
     #[test]
     fn credentials_are_confined_and_redacted() {

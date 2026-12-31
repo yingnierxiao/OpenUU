@@ -506,3 +506,9 @@ GST_PLUGIN_FEATURE_RANK explicitly; they do not validate NVENC. The WSL GStreame
 NVENC plugin and the installed driver reject legacy presets, so hardware encoding needs
 separate runtime compatibility validation. Plugin rank NONE is respected for both encoding
 and decoding, including retries.
+
+### HiLinka lock-screen credentials (fork integration)
+
+Android and iOS retain remote passwords only in their device-bound biometric vaults; each use requires fresh strong biometrics. The desktop protocol preserves capture diagnostics and reports submitted, OS-confirmed success, and failure separately. On Windows, the official HiLinka installer provisions an isolated `HiLinkaRemoteService` and the HiLinka Credential Provider. The SYSTEM worker handles authenticated mesh hosting/capture/input; the normal Rune process retains its viewer surfaces. Passwords are delivered once over a SYSTEM-only local pipe, bound to the interactive session and SID, and are never persisted on the host. The provider does not filter or replace standard Windows sign-in providers. Install paths and service storage must remain private and free of reparse points. macOS submits only to a verified loginwindow secure field; a missing system capability is reported as unsupported.
+
+Validation: `dotnet run --project apps/windows/HiLinkaUnlockTests -c Release` checks challenge lifetime/replay, bounded IPC and real WTS state. Elevated runs additionally check service storage ACLs and links; non-elevated runs assert rejection instead. `scripts/build-windows.ps1 -NativeComponent -SkipInstaller -SkipZip` also runs real serialization and inactive-provider COM contract tests using dummy data. These tests do not authenticate a user. Real Windows/macOS lock-screen unlock, mobile biometrics, installation upgrades and uninstall require separate device acceptance; no end-to-end unlock claim is made.

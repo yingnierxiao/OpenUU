@@ -503,3 +503,9 @@ hilinka_desktop_frame C 接口先校验目标、会话和窗口授权，仅在�
 软件编解码测试显式设置 GST_PLUGIN_FEATURE_RANK，不代表 NVENC 通过。当前 WSL 的 GStreamer
 1.24 NVENC 插件与显卡驱动拒绝旧预设，硬件编码仍需独立验证运行环境兼容性。
 编码与解码均尊重 rank NONE 的显式插件禁用，失败重试也不重新启用。
+
+### HiLinka 锁屏凭据（fork 集成）
+
+Android/iOS 仅在本机绑定的生物识别保险箱保存远端密码，每次使用要求重新完成强生物识别。桌面协议保留采集诊断，区分已提交、系统确认成功与失败。Windows 正式安装器注册独立的 `HiLinkaRemoteService` 与 HiLinka Credential Provider；SYSTEM 工作进程承载已认证私网的被控采集和输入，Rune 主进程保留观看表面。密码经仅 SYSTEM 可访问的本机管道交付一次，绑定交互会话及 SID，主机不落盘保存。该组件不筛除或替换系统原有登录方式。安装路径和服务数据目录必须私有且不含重解析点。macOS 仅向确认属于 loginwindow 的安全密码字段提交；系统未开放该能力时明确报告不支持。
+
+验证：`dotnet run --project apps/windows/HiLinkaUnlockTests -c Release` 覆盖挑战有效期/重放、有界 IPC 与真实 WTS 状态；提权运行另测数据目录 ACL 和链接，普通权限运行则断言拒绝创建。`scripts/build-windows.ps1 -NativeComponent -SkipInstaller -SkipZip` 使用虚构数据运行真实序列化及无授权 COM 枚举回归，不执行用户认证。Windows/macOS 真实锁屏解锁、移动端生物识别、安装升级和卸载仍需分别真机验收，不能将这些测试视为端到端解锁已通过。

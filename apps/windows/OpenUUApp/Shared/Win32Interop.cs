@@ -303,6 +303,10 @@ public static class Win32Interop
     [DllImport("user32.dll")]
     internal static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    // 通过系统接口锁定当前交互会话，不合成快捷键。
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool LockWorkStation();
+
     [DllImport("user32.dll")]
     internal static extern uint MapVirtualKey(uint uCode, uint uMapType);
 

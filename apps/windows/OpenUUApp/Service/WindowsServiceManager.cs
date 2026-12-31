@@ -438,10 +438,11 @@ public static class WindowsServiceManager
             return false;
         }
 
-        OpenUUServiceConstants.MigrateUserConfigToProgramDataIfNeeded(migrateFromUserDir);
-        EnsureSoftwareSasPolicyEnabled();
+        if (OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled) OpenUUServiceConstants.EnsureProgramDataDirectories();
+        else { OpenUUServiceConstants.MigrateUserConfigToProgramDataIfNeeded(migrateFromUserDir); EnsureSoftwareSasPolicyEnabled(); }
 
-        string binaryCmd = $"\"{resolvedExe}\" --service";
+        string role = OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? "--remote-service" : "--service";
+        string binaryCmd = $"\"{resolvedExe}\" {role}";
         IntPtr scm = OpenSCManagerW(null, null, SC_MANAGER_ALL_ACCESS);
         if (scm == IntPtr.Zero)
         {
@@ -528,7 +529,7 @@ public static class WindowsServiceManager
                     return false;
                 }
                 // Remove any legacy standalone logon startup entry so OpenUUService is the sole boot mechanism.
-                SetUserStartupEnabled(false, null, isAdmin: true, out _);
+                if (!OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled) SetUserStartupEnabled(false, null, isAdmin: true, out _);
                 return true;
             }
             finally
@@ -874,7 +875,7 @@ public static class WindowsServiceManager
                     return false;
                 }
                 // Keep standalone startup clean when managing startup via OpenUUService.
-                SetUserStartupEnabled(false, null, isAdmin: true, out _);
+                if (!OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled) SetUserStartupEnabled(false, null, isAdmin: true, out _);
                 return true;
             }
             finally

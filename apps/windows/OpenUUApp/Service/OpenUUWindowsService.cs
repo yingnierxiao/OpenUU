@@ -643,8 +643,8 @@ public static class OpenUUWindowsService
             };
 
             // Pass a writable StringBuilder to CreateProcessAsUserW as required by Win32.
-            var cmdLine = new StringBuilder(
-                $"\"{exePath}\" --service-host --session {sessionId} --config-dir \"{cfgDir}\" --log-dir \"{logDir}\"");
+            string role = OpenUU.HiLinkaNative.HiLinkaServiceMode.Enabled ? "--remote-host" : "--service-host";
+            var cmdLine = new StringBuilder($"\"{exePath}\" {role} --session {sessionId} --config-dir \"{cfgDir}\" --log-dir \"{logDir}\"");
 
             if (!CreateProcessAsUserW(
                     hDupToken,

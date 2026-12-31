@@ -1,0 +1,52 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace OpenUU.HiLinkaNative;
+
+/// <summary>本机 IPC 使用有界长度帧，拒绝截断、超长内容和其他交互会话。</summary>
+internal static class HiLinkaPipeProtocol
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(nint pipe, out uint process);
+
+    /// <summary>命名管道权限检查后仍核验客户端进程所在会话。</summary>
+    internal static bool ClientInSession(NamedPipeServerStream pipe, int session)
+    {
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out uint process)) return false;
+        try { using var client = System.Diagnostics.Process.GetProcessById((int)process); return client.SessionId == session; }
+        catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>帧头是小端无符号长度，先校验再分配。</summary>
+    internal static async Task<byte[]> ReadFrame(Stream stream, int limit, CancellationToken cancellation)
+    {
+        var header = new byte[4]; await stream.ReadExactlyAsync(header, cancellation);
+        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (length < 0 || length > limit) throw new IOException("本机消息长度无效。");
+        var data = new byte[length]; await stream.ReadExactlyAsync(data, cancellation); return data;
+    }
+
+    /// <summary>一条请求严格对应一条响应，不允许把任意读取当成完整消息。</summary>
+    internal static async Task WriteFrame(Stream stream, byte[] data, CancellationToken cancellation)
+    {
+        var header = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
+        await stream.WriteAsync(header, cancellation); await stream.WriteAsync(data, cancellation); await stream.FlushAsync(cancellation);
+    }
+
+    /// <summary>凭据子协议字符串同样限长，避免本机恶意消息造成分配放大。</summary>
+    internal static string ReadString(BinaryReader reader, int limit)
+    {
+        int size = reader.ReadInt32(); if (size < 0 || size > limit) throw new IOException("本机字段长度无效。");
+        var bytes = reader.ReadBytes(size); if (bytes.Length != size) throw new EndOfStreamException();
+        return new UTF8Encoding(false, true).GetString(bytes);
+    }
+
+    /// <summary>只用于非秘密字段；密码由调用端显式清零缓冲。</summary>
+    internal static void WriteString(BinaryWriter writer, string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value); writer.Write(bytes.Length); writer.Write(bytes);
+    }
+}
