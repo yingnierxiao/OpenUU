@@ -126,16 +126,16 @@ static UIView *hilinka_overlay_root(void) {
     if([action isEqual:@"pointer"]){HiLinkaRemoteSurface *view=_surfaces[window];if(!view)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"远端画面尚未挂载" userInfo:nil];[view pointerAction:request[@"operation"]];return @{};}
     if([action isEqual:@"detach"]){[_surfaces[window] removeFromSuperview];[_surfaces removeObjectForKey:window];}
     else if([action isEqual:@"attach"]||[action isEqual:@"resize"]){
-        // 宿主未注入视图时以全屏覆盖模式挂载,并忽略相对区域,保证观看面始终铺满窗口。
-        UIView *host=parent;BOOL overlay=parent==nil;
+        // Rune 使用根视图的相对视频矩形，保留工具条；旧宿主仍使用独立全屏覆盖入口。
+        UIView *host=parent;BOOL overlay=parent==nil;BOOL runeLayout=[request[@"rune_layout"] boolValue];
         if(overlay){host=hilinka_overlay_root();if(!host)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"没有可用窗口，请保持 HiLinka 在前台" userInfo:nil];}
         double x=[request[@"x"] doubleValue],y=[request[@"y"] doubleValue],w=[request[@"width"] doubleValue],h=[request[@"height"] doubleValue];
-        if(overlay){x=0;y=0;w=1;h=1;}
+        if(overlay&&!runeLayout){x=0;y=0;w=1;h=1;}
         if(!host||!_windows[window]||!isfinite(x)||!isfinite(y)||!isfinite(w)||!isfinite(h)||x<0||y<0||w<=0||h<=0||x+w>1.000001||y+h>1.000001)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"无效画面区域" userInfo:nil];
         HiLinkaRemoteSurface *view=_surfaces[window];if(!view){view=[HiLinkaRemoteSurface new];view.runtime=_runtime;view.windowID=window.unsignedIntValue;[view cursorKind:_cursorKind];[view configure:_settings];_surfaces[window]=view;[host addSubview:view];openuu_request_keyframe(_runtime,window.unsignedIntValue);}
-        if(overlay)view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        view.autoresizingMask=overlay&&!runeLayout?UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight:UIViewAutoresizingNone;
         view.frame=CGRectMake(x*host.bounds.size.width,y*host.bounds.size.height,w*host.bounds.size.width,h*host.bounds.size.height);
-        if(overlay)[self installCloseButtonInView:host];
+        if(overlay&&!runeLayout)[self installCloseButtonInView:host];
     }[self maybeAutoUnlock];return @{@"attached":@(_surfaces[window]!=nil)};
 }
 /// 全屏覆盖观看没有宿主工具栏,在左上角提供固定的断开入口,并始终保持在画面之上。

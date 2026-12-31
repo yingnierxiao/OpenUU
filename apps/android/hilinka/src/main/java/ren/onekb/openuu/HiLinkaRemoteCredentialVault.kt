@@ -34,7 +34,8 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     private var secureWasSet=false
     private var securing=false
     private val main=Handler(Looper.getMainLooper())
-    private val timeout=Runnable{cancel()}
+    private var timeoutResult:((String)->Unit)?=null
+    private val timeout=Runnable{val result=timeoutResult;cancel();result?.invoke("本次验证已超时，请点击验证并解锁重试")}
 
     /** 凭据名称只使用公开身份摘要，不使用可变 IP 或设备名称。 */
     private fun identifier(scope:String)=MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
@@ -53,6 +54,7 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
         if(manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)!=BiometricManager.BIOMETRIC_SUCCESS){onResult("请先在手机系统设置中录入可用的指纹或面容");return}
         if(!valid()){onResult("远端锁屏授权已变化");return}
         val token=generation
+        timeoutResult=onResult
         secureWasSet=activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE!=0
         securing=true;activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         main.postDelayed(timeout,28_000)
@@ -69,11 +71,12 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
             dialog=AlertDialog.Builder(activity).setTitle("保存此设备的系统密码").setMessage("密码仅加密保存在本机，每次使用均需生物识别；更换目标或账号后不可共用。")
                 .setView(field).setNegativeButton("取消"){_,_->field.text.clear();cancel();onResult("已取消保存")}
                 .setPositiveButton("验证并保存",null).create().also { prompt->
+                    prompt.setCanceledOnTouchOutside(false)
                     prompt.setOnCancelListener{field.text.clear();cancel();onResult("已取消保存")}
                     prompt.setOnShowListener{prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                         if(field.text.isNullOrEmpty())return@setOnClickListener
                         val bytes=field.text.toString().toByteArray(Charsets.UTF_8);field.text.clear();prompt.dismiss();dialog=null
-                        if(!valid()||token!=generation){bytes.fill(0);cancel();return@setOnClickListener}
+                        if(!valid()||token!=generation){bytes.fill(0);cancel();onResult("远端锁屏授权已变化，请重新验证");return@setOnClickListener}
                         authorize(scope,bytes,token,valid,onSecret,onResult)
                     }}
                     prompt.show()
@@ -112,11 +115,11 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
                 override fun onAuthenticationSucceeded(result:BiometricPrompt.AuthenticationResult){
                     var secret:ByteArray?=initial
                     try {
-                        if(token!=generation||!valid())return
+                        if(token!=generation||!valid()){onResult("远端锁屏授权已变化，请重新验证");return}
                         val authenticated=result.cryptoObject?.cipher?:error("未授权")
                         if(initial!=null){
                             val encrypted=authenticated.doFinal(initial)
-                            if(!valid())return
+                            if(!valid()){onResult("远端锁屏授权已变化，请重新验证");return}
                             val record=JSONObject().put("iv",Base64.encodeToString(authenticated.iv,Base64.NO_WRAP)).put("data",Base64.encodeToString(encrypted,Base64.NO_WRAP))
                             val output=file(scope);val temporary=File(output.path+".tmp");temporary.writeText(record.toString(),Charsets.UTF_8)
                             check(temporary.renameTo(output)){"保存失败"}
@@ -134,5 +137,5 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     }
 
     /** 会话切换、断开或超时取消系统验证，恢复此前的窗口保护状态。 */
-    fun cancel(){generation++;main.removeCallbacks(timeout);cancellation?.cancel();cancellation=null;secureInput?.text?.clear();secureInput=null;dialog?.dismiss();dialog=null;if(securing&&!secureWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);securing=false}
+    fun cancel(){timeoutResult=null;generation++;main.removeCallbacks(timeout);cancellation?.cancel();cancellation=null;secureInput?.text?.clear();secureInput=null;dialog?.dismiss();dialog=null;if(securing&&!secureWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);securing=false}
 }

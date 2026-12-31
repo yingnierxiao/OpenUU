@@ -177,6 +177,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         val challenge=desktop.optString("challenge");val user=desktop.optString("user");val token=generation;val id=sessionId
         if(challenge.isEmpty()||user.isEmpty())return
         val valid={token==generation&&id==sessionId&&connected&&expires>System.currentTimeMillis()/1000&&desktop.optBoolean("locked")&&desktop.optString("user")==user&&desktop.optString("challenge")==challenge}
+        status="请在手机完成密码输入和生物识别"
         vault.authenticate(peerScope+"|"+user,valid,{bytes->
             if(valid()){
                 sendDesktop(JSONObject().put("action","unlock").put("challenge",challenge).put("user",user).put("secret",String(bytes,Charsets.UTF_8)).put("request_id",UUID.randomUUID().toString()))
