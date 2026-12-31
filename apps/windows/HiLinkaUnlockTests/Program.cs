@@ -1,3 +1,4 @@
+using System.IO;
 using System.Buffers.Binary;
 using OpenUU.HiLinkaNative;
 using System.Security.AccessControl;
@@ -10,6 +11,10 @@ internal static class Program
     private static async Task Main()
     {
         HiLinkaPipeDispatcherChecks.Run();
+        // SYSTEM 默认对象所有者可能为管理员组；事件必须显式声明与运行时校验一致的所有者。
+        var eventSecurity = HiLinkaUnlockEvent.CreateSecurity();
+        Check(eventSecurity.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier eventOwner && eventOwner.IsWellKnown(WellKnownSidType.LocalSystemSid), "解锁事件必须显式由 SYSTEM 拥有");
+        Check(eventSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<EventWaitHandleAccessRule>().All(rule => ((SecurityIdentifier)rule.IdentityReference).IsWellKnown(WellKnownSidType.LocalSystemSid)), "解锁事件只能授权 SYSTEM");
         var challenge = new HiLinkaUnlockChallenge();
         string value = challenge.Issue("owner", 1000);
         Check(challenge.Consume(value, "owner", 29_999), "有效授权可提交一次");

@@ -27,11 +27,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
     /// <summary>凭据通道仅允许 SYSTEM，且命名空间隔离到当前交互会话。</summary>
     internal HiLinkaUnlockBroker()
     {
-        var security = new EventWaitHandleSecurity();
-        security.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), EventWaitHandleRights.FullControl, AccessControlType.Allow));
-        _changed = EventWaitHandleAcl.Create(false, EventResetMode.AutoReset, @"Local\HiLinka.Unlock.Request.v1", out _, security);
-        if (!_changed.GetAccessControl().GetOwner(typeof(SecurityIdentifier))!.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)))
-        { _changed.Dispose(); throw new UnauthorizedAccessException("解锁事件所有者无效。"); }
+        _changed = HiLinkaUnlockEvent.Create();
         _server = Task.Run(ServerLoop);
     }
 
