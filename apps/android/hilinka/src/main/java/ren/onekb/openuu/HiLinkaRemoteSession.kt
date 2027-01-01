@@ -39,6 +39,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     @Volatile private var expires=0L
     private var binding=""
     private var target=""
+    private var peerPlatform=""
     private var sessionId=""
     private var connected=false
     @Volatile private var hostRunning=false
@@ -56,6 +57,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private val closed=HashSet<Int>()
     private val surfaces=linkedMapOf<Int,HiLinkaRemoteSurface>()
     private val vault=HiLinkaRemoteCredentialVault(activity)
+    private var keyboard:HiLinkaRemoteKeyboard?=null
     private var viewerSettings:HiLinkaViewerSettings?=null
     private var desktop=JSONObject()
     private var peerScope=""
@@ -70,6 +72,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private val keyframeRequests=HashMap<Int,Long>()
     private val tick=object:Runnable {override fun run(){if(expires<=System.currentTimeMillis()/1000)invalidate();main.postDelayed(this,1000)}}
     init {
+        HiLinkaRemoteDiagnostics.install(activity.applicationContext)
         File(directory).mkdirs()
         check(OpenUUNativeBridge.nativeInitAndroidContext(activity.applicationContext)==0)
         host=OpenUUNativeBridge.nativeCreateMeshRuntime(directory,name,this)
@@ -105,20 +108,42 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 }
             }
             "connect"->{
+                HiLinkaRemoteDiagnostics.event("connect.requested")
                 check(expires>System.currentTimeMillis()/1000){"私网授权已到期"}
                 disconnectViewer("开始新的出站会话")
                 viewer=OpenUUNativeBridge.nativeCreateMeshRuntime(folder,deviceName,HiLinkaRemoteViewerListener(this,generation))
                 check(viewer!=0L&&OpenUUNativeBridge.nativeConfigureMesh(viewer,profile.toString())==0){"私网主控初始化失败"}
-                target=request.getString("target");sessionId=UUID.randomUUID().toString();frames=0;error=""
+                target=request.getString("target");peerPlatform=request.optString("platform");sessionId=UUID.randomUUID().toString();frames=0;error=""
                 peerScope=HiLinkaRemotePeerIdentity.scope(folder,profile.getJSONArray("peers"),target)?:error("目标设备尚未配对或身份不唯一")
                 viewerSettings=HiLinkaViewerSettings(activity,peerScope)
                 check(OpenUUNativeBridge.nativeConnectSmart(viewer,target,request.getInt("port"),request.getString("access_code"))==0){"远控连接失败"}
             }
             "disconnect"->disconnectViewer("主控主动断开")
+            "keyboard","input_key"->{
+                checkSession(request);val id=request.getInt("window_id")
+                check(windows.containsKey(id)&&surfaces.containsKey(id)){"远端画面尚未就绪"}
+                val token=generation;val boundSession=sessionId
+                val valid={connected&&!destroyed&&generation==token&&sessionId==boundSession&&expires>System.currentTimeMillis()/1000&&windows.containsKey(id)&&surfaces.containsKey(id)}
+                if(request.getString("action")=="keyboard"){
+                    keyboard?.release();keyboard=null
+                    if(request.optBoolean("enabled")){
+                        HiLinkaRemoteDiagnostics.event("keyboard.open")
+                        keyboard=HiLinkaRemoteKeyboard(activity,peerPlatform=="macos",valid,{text->if(OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)!=0){status="远端文字发送失败";keyboard?.hide()}},{code,down,repeat,mods->if(OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,down,repeat,mods)!=0){status="远端按键发送失败"}}).also{it.show()}
+                    }
+                }else{
+                    val key=request.getString("key")
+                    val code=HiLinkaRemoteKeys.named(key)?:error("不支持的远端按键")
+                    val mods=request.optInt("modifiers");require(mods in 0..15)
+                    if(valid()){
+                        OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,true,false,mods)
+                        OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,false,false,mods)
+                    }
+                }
+            }
             "close_window","start_app","input_text"->{
                 checkSession(request);val id=request.getInt("window_id")
                 when(request.getString("action")) {
-                    "close_window"->{vault.cancel();pendingUnlock="";if(id==DESKTOP){sendDesktop(JSONObject().put("action","end"));clipboard.enable(false)};closed.add(id);surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
+                    "close_window"->{keyboard?.release();keyboard=null;vault.cancel();pendingUnlock="";if(id==DESKTOP){sendDesktop(JSONObject().put("action","end"));clipboard.enable(false)};closed.add(id);surfaces.remove(id)?.release();windows.remove(id);OpenUUNativeBridge.nativeStopRemoteSession(viewer,id)}
                     "start_app"->{
                         val bundle=request.getString("bundle_id")
                         check(bundle==BUNDLE||(0 until apps.length()).any{apps.optJSONObject(it)?.optString("bundle_id")==bundle}){"无效远端应用"}
@@ -137,7 +162,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun surface(request:JSONObject):JSONObject {
         checkSession(request);val id=request.getInt("window_id")
         when(request.getString("action")) {
-            "detach"->surfaces.remove(id)?.release()
+            "detach"->{keyboard?.release();keyboard=null;surfaces.remove(id)?.release()}
             "focus"->{if(!request.optBoolean("focused"))for(surface in surfaces.values)surface.releasePointer()}
             "pointer"->(surfaces[id]?:error("远端画面尚未挂载")).pointerAction(request.getString("operation"))
             "attach","resize"->{check(windows.containsKey(id)){"远端窗口已关闭"};surfaces.getOrPut(id){HiLinkaRemoteSurface(activity,viewer,id).also{it.cursorKind(cursorKind);viewerSettings?.snapshot()?.let(it::configure)}}.layout(request);OpenUUNativeBridge.nativeRequestKeyframe(viewer,id)}
@@ -187,12 +212,12 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     private fun checkSession(request:JSONObject){check(connected&&expires>System.currentTimeMillis()/1000&&request.optString("target")==target&&request.optString("session_id")==sessionId){"远控会话已失效"}}
     private fun snapshot()=JSONObject().put("controller_supported",true).put("host_supported",true).put("host_running",hostRunning).put("host_pending",pending).put("error",error).put("sessions",JSONArray().apply {
-        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("error",desktop.optString("capture_error")).put("frames_received",frames).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
+        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("error",desktop.optString("capture_error")).put("frames_received",frames).put("keyboard_active",keyboard?.ready()==true).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
     })
     fun viewerStatus(token:Long,message:String){main.post {
         if(token!=generation)return@post
         status=message
-        if(message.startsWith("connected to host:")){connected=true;sendQuality();OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
+        if(message.startsWith("connected to host:")){connected=true;HiLinkaRemoteDiagnostics.event("connect.ready");sendQuality();OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
         else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer("远端连接结束或建立失败");status=message}
     }}
     /** 控制回调统一回主线程，保留光标形状供稍后挂载的窗口使用。 */
@@ -207,9 +232,9 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 desktop=next;if(next.has("locked")&&!next.optBoolean("locked"))promptedForLock=false;clipboard.enable(next.optBoolean("clipboard"))
                 // 只有主机确认已解锁才显示成功；密码拒绝和超时都交给用户主动重试。
                 when(next.optString("unlock_state")){
-                    "submitted"->status="已提交解锁，正在等待系统确认"
-                    "succeeded"->if(next.has("locked")&&!next.optBoolean("locked"))status="远端已解锁"
-                    "failed"->status=next.optString("message").ifBlank{"系统未能解锁，请检查密码后重新验证"}
+                    "submitted"->{HiLinkaRemoteDiagnostics.event("unlock.submitted");status="已提交解锁，正在等待系统确认"}
+                    "succeeded"->if(next.has("locked")&&!next.optBoolean("locked")){HiLinkaRemoteDiagnostics.event("unlock.succeeded");status="远端已解锁"}
+                    "failed"->{HiLinkaRemoteDiagnostics.event("unlock.failed");status=next.optString("message").ifBlank{"系统未能解锁，请检查密码后重新验证"}}
                 }
                 if(next.has("ok")&&!next.optBoolean("ok"))status=next.optString("message").ifBlank{"远端拒绝操作，请刷新状态后重试"}
                 if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}else maybeAutoUnlock()
@@ -242,6 +267,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             try {
                 if(token!=generation||!connected||id in closed)return@post
                 if(!windows.containsKey(id)&&windows.size>=32)return@post
+                if(frames==0L)HiLinkaRemoteDiagnostics.event("video.first_frame")
                 frames++;windows[id]=JSONObject().put("window_id",id).put("title",target).put("width",w).put("height",h)
                 surfaces[id]?.video(codec,flags,ts,w,h,data)
             }finally{gate.release()}
@@ -253,7 +279,10 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
     /** 仅在真实会话结束时记录固定原因，不记录身份、挑战、剪贴板或凭据。 */
-    private fun disconnectViewer(reason:String){if(viewer!=0L)android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+    private fun disconnectViewer(reason:String){
+        keyboard?.release();keyboard=null
+        HiLinkaRemoteDiagnostics.event("connect.closed")
+        if(viewer!=0L)android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
     /** 应用进入后台时取消凭据验证，生物识别自身的焦点变化不等于后台。 */
     fun suspendCredentials(){vault.cancel();pendingUnlock=""}
     private fun invalidate(){expires=0;stopHost();disconnectViewer("原生授权到期或运行环境失效")}
