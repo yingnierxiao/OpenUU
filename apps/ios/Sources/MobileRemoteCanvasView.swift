@@ -1122,7 +1122,8 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
         lastSingleTapPoint = screenPt
 
         let target: CGPoint = (touchMode == .trackpad) ? cursorPos : normalizedPoint(from: gesture)
-        dispatchMouse(nx: target.x, ny: target.y, type: 0, button: 0, clickCount: 0)
+        // 触控板模式的定位移动使用显式指针移动事件(5),被控端无条件跟随。
+        dispatchMouse(nx: target.x, ny: target.y, type: touchMode == .trackpad ? 5 : 0, button: 0, clickCount: 0)
         dispatchMouse(nx: target.x, ny: target.y, type: 1, button: 0, clickCount: clickCount)
         dispatchMouse(nx: target.x, ny: target.y, type: 2, button: 0, clickCount: clickCount)
     }
@@ -1262,7 +1263,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
                 let delta = gesture.translation(in: self)
                 gesture.setTranslation(.zero, in: self)
                 moveTrackpadCursor(by: delta)
-                dispatchMouse(nx: cursorPos.x, ny: cursorPos.y, type: 0, button: 0, clickCount: 0)
+                dispatchMouse(nx: cursorPos.x, ny: cursorPos.y, type: 5, button: 0, clickCount: 0)
             }
 
         case .changed:
@@ -1312,7 +1313,7 @@ final class RemoteCanvasContainerView: UIView, UIGestureRecognizerDelegate {
                 let delta = gesture.translation(in: self)
                 gesture.setTranslation(.zero, in: self)
                 moveTrackpadCursor(by: delta)
-                dispatchMouse(nx: cursorPos.x, ny: cursorPos.y, type: 0, button: 0, clickCount: 0)
+                dispatchMouse(nx: cursorPos.x, ny: cursorPos.y, type: 5, button: 0, clickCount: 0)
             }
 
         case .ended, .cancelled, .failed:

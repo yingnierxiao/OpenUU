@@ -598,11 +598,14 @@ final class InputInjector: @unchecked Sendable {
                 x: mainBounds.origin.x + CGFloat(msg.x ?? 0),
                 y: mainBounds.origin.y + CGFloat(msg.y ?? 0)
             )
-            if type == 0 {
+            if type == 0 || type == 5 {
                 let now = CFAbsoluteTimeGetCurrent()
                 if now - lastHoverTime < 0.03 { return }
                 lastHoverTime = now
-                guard hoverCursorSync && !silentMode else { return }
+                // type 5 是客户端指针模式的显式移动意图,不受被动悬停的静默限制;type 0 仍尊重原门控。
+                if type == 0 {
+                    guard hoverCursorSync && !silentMode else { return }
+                }
                 CGWarpMouseCursorPosition(point)
                 CGAssociateMouseAndMouseCursorPosition(1)
                 if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
@@ -1145,7 +1148,7 @@ final class InputInjector: @unchecked Sendable {
 
         // Handle hover moves (type == 0) for live cursor-shape sync AND floating popover hover tracking
         // (e.g., hovering a sticker inside WeChat's emoji picker to pop up the animated sticker preview).
-        if type == 0 {
+        if type == 0 || type == 5 {
             let now = CFAbsoluteTimeGetCurrent()
             if now - lastHoverTime < 0.03 { return } // throttle to ~33Hz
             lastHoverTime = now
@@ -1155,7 +1158,8 @@ final class InputInjector: @unchecked Sendable {
             // mouse movements over the main window never pull the host user's physical cursor away.
             // As soon as a floating popover (like WeChat's emoji panel) IS open, we MUST warp & post `.mouseMoved`
             // so AppKit's `NSTrackingArea` delivers `mouseEntered`/`mouseMoved` to each sticker cell!
-            guard hasOpenPopover || (hoverCursorSync && !silentMode && activeVirtualDisplayBounds() == nil) else {
+            // type 5 是客户端指针模式的显式移动意图,始终跟随;type 0 被动悬停仍尊重静默门控。
+            guard hasOpenPopover || type == 5 || (hoverCursorSync && !silentMode && activeVirtualDisplayBounds() == nil) else {
                 return
             }
 

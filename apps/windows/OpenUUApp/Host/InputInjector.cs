@@ -242,13 +242,14 @@ public sealed class InputInjector : IDisposable
                 px = Math.Clamp(px, bounds.Left + 1, Math.Max(bounds.Left + 1, bounds.Right - 2));
                 py = Math.Clamp(py, bounds.Top + 1, Math.Max(bounds.Top + 1, bounds.Bottom - 2));
 
-                if (type == 0) // Hover move
+                if (type == 0 || type == 5) // 被动悬停移动 / 客户端指针模式的显式移动
                 {
                     long nowMs = Environment.TickCount64;
                     if (nowMs - _lastHoverTickMs < 30) return;
                     _lastHoverTickMs = nowMs;
 
-                    if (!isPopup && (!HoverCursorSync || SilentMode))
+                    // type 5 表达用户拖动意图,始终跟随;type 0 被动悬停仍尊重静默门控。
+                    if (type == 0 && !isPopup && (!HoverCursorSync || SilentMode))
                         return;
 
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
@@ -393,13 +394,14 @@ public sealed class InputInjector : IDisposable
                 int py = (int)Math.Round((msg.Y ?? 0f) * dpi);
                 uint button = msg.Button ?? 0;
 
-                if (type == 0)
+                if (type == 0 || type == 5)
                 {
                     long nowMs = Environment.TickCount64;
                     if (nowMs - _lastHoverTickMs < 30) return;
                     _lastHoverTickMs = nowMs;
 
-                    if (!HoverCursorSync || SilentMode)
+                    // type 5 表达用户拖动意图,始终跟随;type 0 被动悬停仍尊重静默门控。
+                    if (type == 0 && (!HoverCursorSync || SilentMode))
                         return;
 
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);

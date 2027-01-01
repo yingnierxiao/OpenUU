@@ -78,7 +78,8 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
                     if(kotlin.math.abs(event.x-downX)>touchSlop||kotlin.math.abs(event.y-downY)>touchSlop)moved=true
                     if(relative)pointer.moveRelative(event.x-touchX,event.y-touchY,view.width,view.height) else pointer.move(event.x,event.y,view.width,view.height)
                     touchX=event.x;touchY=event.y
-                    sendPointer(if(pressed)3 else 0)
+                    // 指针模式的纯移动使用显式远端指针移动事件(5):被控端无条件跟随,不受被动悬停抑制。
+                    sendPointer(if(pressed)3 else if(relative)5 else 0)
                 }
                 MotionEvent.ACTION_UP->{
                     val quickTap=!moved&&event.eventTime-downAt<500
