@@ -57,7 +57,11 @@ if (-not $NativeComponent) {
     if ($LASTEXITCODE -ne 0) { throw "cargo build openuu-cli failed with exit code $LASTEXITCODE" }
 }
 
-$coreDllSrc = Join-Path $RootDir "target\release\openuu_core.dll"
+# 与 Cargo 使用同一输出目录，支持 CI 和测试机复用构建缓存。
+$cargoTargetDir = if ($env:CARGO_TARGET_DIR) {
+    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { Join-Path $RootDir $env:CARGO_TARGET_DIR }
+} else { Join-Path $RootDir "target" }
+$coreDllSrc = Join-Path $cargoTargetDir "release\openuu_core.dll"
 if (-not (Test-Path $coreDllSrc)) {
     throw "Expected Rust cdylib not found at $coreDllSrc"
 }

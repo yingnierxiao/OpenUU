@@ -135,6 +135,9 @@ final class HiLinkaNativeDesktopSession {
             guard let target = input["target"] as? String, let viewer = viewers[target], viewer.connected,
                   let id = input["window_id"] as? UInt32, let text = input["text"] as? String, text.utf8.count <= 4096 else { throw failure("没有有效的远控输入目标") }
             viewer.bridge.sendTextCommit(windowID: id, text: text)
+        case "logs":
+            let lines=OpenUULogger.shared.recentEntries(limit:600).filter { ["CAPTURE","REMOTE","UNLOCK"].contains($0.category) }.map(\.formatted)
+            return ["content":lines.joined(separator:"\n"),"source":"remote"]
         case "status": break
         default: throw failure("不支持的原生远控操作")
         }

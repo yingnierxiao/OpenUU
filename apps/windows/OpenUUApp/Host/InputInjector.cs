@@ -24,6 +24,8 @@ public sealed class InputInjector : IDisposable
     private long _lastSecureDesktopWarnTickMs;
     private long _lastDesktopSyncTickMs;
     private string _lastCursorKind = "";
+    private long _clickInspectGen;
+    private bool _isHostCursorRestored;
     private double _scrollRemX;
     private double _scrollRemY;
     private uint _lastScrollWinId;
@@ -39,6 +41,7 @@ public sealed class InputInjector : IDisposable
     public Action<string>? OnDebugLog { get; set; }
     public Action<string>? OnCursorKindChanged { get; set; }
     public Action<uint>? OnNormalWindowInteracted { get; set; }
+    public Action<uint>? OnUserInputActivity { get; set; }
     public Action<uint>? OnBeforeCloseWindow { get; set; }
     public Action? OnRequestSas { get; set; }
 
@@ -121,7 +124,12 @@ public sealed class InputInjector : IDisposable
     public void HandleControlEvent(ControlEventMessage msg)
     {
         if (_disposed) return;
-        _queue.TryAdd(() => ProcessControlEvent(msg));
+        _queue.TryAdd(() =>
+        {
+            ProcessControlEvent(msg);
+            if (msg.Type is "mouse" or "scroll" or "key" or "text_commit")
+                OnUserInputActivity?.Invoke(msg.WindowId ?? 0);
+        });
     }
 
     public void PasteDroppedFiles(uint windowId, IReadOnlyList<string> filePaths)
@@ -251,6 +259,8 @@ public sealed class InputInjector : IDisposable
                 uint button = msg.Button ?? 0;
                 if (type == 1) // Down
                 {
+                    _clickInspectGen++;
+                    _isHostCursorRestored = false;
                     _isRemoteButtonDown = true;
                     SaveHostCursorBeforeWarp();
                     ActivateWindowForInput(hwnd, isPopup);
@@ -260,10 +270,11 @@ public sealed class InputInjector : IDisposable
                         ? Win32Interop.MOUSEEVENTF_RIGHTDOWN
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEDOWN : Win32Interop.MOUSEEVENTF_LEFTDOWN);
                     SendMouseAbsolute(px, py, downFlag, 0);
-                    InspectAndEmitCursor();
                 }
                 else if (type == 3) // Drag
                 {
+                    _clickInspectGen++;
+                    _isHostCursorRestored = false;
                     CancelPendingHostCursorRestore();
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
                 }
@@ -274,8 +285,15 @@ public sealed class InputInjector : IDisposable
                         ? Win32Interop.MOUSEEVENTF_RIGHTUP
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
-                    InspectAndEmitCursor();
-                    ScheduleHostCursorRestore(65);
+                    if (button == 0)
+                    {
+                        SchedulePostClickCursorInspection();
+                    }
+                    else
+                    {
+                        InspectAndEmitCursor();
+                    }
+                    ScheduleHostCursorRestore(145);
                 }
                 break;
             }
@@ -366,18 +384,44 @@ public sealed class InputInjector : IDisposable
             case "mouse":
             {
                 int type = msg.EventType ?? 0;
-                if (type == 4) return;
+                if (type == 4)
+                {
+                    ScheduleHostCursorRestore(20);
+                    return;
+                }
                 int px = (int)Math.Round((msg.X ?? 0f) * dpi);
                 int py = (int)Math.Round((msg.Y ?? 0f) * dpi);
                 uint button = msg.Button ?? 0;
 
-                if (type == 0 || type == 3)
+                if (type == 0)
                 {
+                    long nowMs = Environment.TickCount64;
+                    if (nowMs - _lastHoverTickMs < 30) return;
+                    _lastHoverTickMs = nowMs;
+
+                    if (!HoverCursorSync || SilentMode)
+                        return;
+
+                    SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
+                    InspectAndEmitCursor();
+                    return;
+                }
+
+                if (type == 3)
+                {
+                    _clickInspectGen++;
+                    _isHostCursorRestored = false;
+                    CancelPendingHostCursorRestore();
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
                 }
                 else if (type == 1)
                 {
+                    _clickInspectGen++;
+                    _isHostCursorRestored = false;
+                    _isRemoteButtonDown = true;
+                    SaveHostCursorBeforeWarp();
                     SendMouseAbsolute(px, py, Win32Interop.MOUSEEVENTF_MOVE, 0);
+                    Thread.Sleep(8);
                     uint downFlag = button == 1
                         ? Win32Interop.MOUSEEVENTF_RIGHTDOWN
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEDOWN : Win32Interop.MOUSEEVENTF_LEFTDOWN);
@@ -388,12 +432,21 @@ public sealed class InputInjector : IDisposable
                 }
                 else if (type == 2)
                 {
+                    _isRemoteButtonDown = false;
                     uint upFlag = button == 1
                         ? Win32Interop.MOUSEEVENTF_RIGHTUP
                         : (button == 2 ? Win32Interop.MOUSEEVENTF_MIDDLEUP : Win32Interop.MOUSEEVENTF_LEFTUP);
                     SendMouseAbsolute(px, py, upFlag, 0);
+                    if (button == 0)
+                    {
+                        SchedulePostClickCursorInspection();
+                    }
+                    else
+                    {
+                        InspectAndEmitCursor();
+                    }
+                    ScheduleHostCursorRestore(145);
                 }
-                InspectAndEmitCursor();
                 break;
             }
             case "scroll":
@@ -605,6 +658,7 @@ public sealed class InputInjector : IDisposable
 
     private void SaveHostCursorBeforeWarp()
     {
+        _isHostCursorRestored = false;
         if (!SilentMode) return;
         CancelPendingHostCursorRestore();
         if (_savedHostCursor == null && Win32Interop.GetCursorPos(out var pt))
@@ -642,6 +696,7 @@ public sealed class InputInjector : IDisposable
                     if (_savedHostCursor is { } saved)
                     {
                         _savedHostCursor = null;
+                        _isHostCursorRestored = true;
                         Win32Interop.SetCursorPos(saved.X, saved.Y);
                     }
                 });
@@ -899,7 +954,34 @@ public sealed class InputInjector : IDisposable
         Win32Interop.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Win32Interop.INPUT>());
     }
 
-    private void InspectAndEmitCursor()
+    private void SchedulePostClickCursorInspection()
+    {
+        _clickInspectGen++;
+        long gen = _clickInspectGen;
+        _isHostCursorRestored = false;
+        foreach (var (delayMs, shouldForce) in new[] { (50, true), (105, false) })
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(delayMs);
+                    if (_disposed) return;
+                    _queue.TryAdd(() =>
+                    {
+                        if (_disposed || gen != _clickInspectGen || _isRemoteButtonDown || _isHostCursorRestored)
+                            return;
+                        InspectAndEmitCursor(forceEmit: shouldForce);
+                    });
+                }
+                catch
+                {
+                }
+            });
+        }
+    }
+
+    private void InspectAndEmitCursor(bool forceEmit = false)
     {
         try
         {
@@ -908,7 +990,7 @@ public sealed class InputInjector : IDisposable
                 return;
 
             string kind = SystemCursorHandles.Value.TryGetValue(ci.hCursor, out var mapped) ? mapped : "arrow";
-            if (kind != _lastCursorKind)
+            if (forceEmit || kind != _lastCursorKind)
             {
                 _lastCursorKind = kind;
                 OnCursorKindChanged?.Invoke(kind);

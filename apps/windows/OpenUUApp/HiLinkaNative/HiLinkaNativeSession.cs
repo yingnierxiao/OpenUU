@@ -100,6 +100,14 @@ internal sealed class HiLinkaNativeSession : IDisposable
                     ?? throw new InvalidOperationException("无效的远端应用。");
                 client.OpenApp(app);
                 break;
+            case "logs":
+                string ownLogs = HiLinkaRemoteLogSnapshot.Read();
+                if (_systemHostRunning)
+                {
+                    try { var hostLogs=SendHost(request); if(hostLogs.TryGetProperty("content",out var content)) ownLogs += Environment.NewLine + content.GetString(); }
+                    catch (Exception error) when (error is IOException or InvalidOperationException) { ownLogs += Environment.NewLine + "WARN [remote.logs] host_read_failed"; }
+                }
+                return new { content=ownLogs, source="remote" };
             case "status":
                 if (_hostProxy != null) _systemHostRunning = SendHost(request).GetProperty("host_running").GetBoolean();
                 break;

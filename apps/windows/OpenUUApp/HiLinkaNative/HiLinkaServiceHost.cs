@@ -71,6 +71,7 @@ internal sealed class HiLinkaServiceHost : IDisposable
                 var started = _bridge.StartHost(port, code);
                 if (started == null) throw new InvalidOperationException("无法启动系统被控监听。");
                 _port = port; _accessCode = code; _running = true; _stopped = false; break;
+            case "logs": return new {content=HiLinkaRemoteLogSnapshot.Read(),source="remote"};
             case "status": break;
             default: throw new InvalidOperationException("系统被控服务不接受此操作。");
         }

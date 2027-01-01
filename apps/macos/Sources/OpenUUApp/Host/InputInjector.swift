@@ -32,6 +32,8 @@ final class InputInjector: @unchecked Sendable {
     private var suppressedCmdWKeyUpWindowID: CGWindowID = 0
     private var lastHoverTime: CFAbsoluteTime = 0
     private var lastCursorKind: String = ""
+    private var mouseClickInspectGen: UInt64 = 0
+    private var isHostCursorRestored: Bool = false
     private let clipboardCommitLock = NSLock()
     private let pendingClipboardGroup = DispatchGroup()
     private var pendingClipboardCount: Int = 0
@@ -46,6 +48,7 @@ final class InputInjector: @unchecked Sendable {
     var onWindowLeftClickReleased: ((_ windowID: UInt32, _ relX: CGFloat, _ relY: CGFloat, _ winSize: CGSize) -> Void)?
     var onDragOutFilesDetected: (([URL]) -> Void)?
     var onUserInputActivity: (() -> Void)?
+    var onWindowUserInput: ((UInt32) -> Void)?
 
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         if prompt {
@@ -125,6 +128,7 @@ final class InputInjector: @unchecked Sendable {
     private func captureHostCursorBeforeWarp() {
         pendingCursorRestore?.cancel()
         pendingCursorRestore = nil
+        isHostCursorRestored = false
 
         if let cur = CGEvent(source: nil)?.location, !isPointOnVirtualDisplay(cur) {
             lastKnownHostCursorPosition = cur
@@ -179,6 +183,7 @@ final class InputInjector: @unchecked Sendable {
                 return
             }
             self.savedHostCursorPosition = nil
+            self.isHostCursorRestored = true
             CGWarpMouseCursorPosition(target)
             CGAssociateMouseAndMouseCursorPosition(1)
         }
@@ -299,8 +304,15 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func processControlEvent(_ msg: ControlEventMessage) {
-        if msg.type == "mouse" || msg.type == "scroll" || msg.type == "key" || msg.type == "text_commit" {
+        let isUserInput = msg.type == "mouse" || msg.type == "scroll" || msg.type == "key" || msg.type == "text_commit"
+        let inputWinID = UInt32(msg.window_id ?? targetWindowID)
+        if isUserInput {
             onUserInputActivity?()
+        }
+        defer {
+            if isUserInput {
+                onWindowUserInput?(inputWinID)
+            }
         }
         let trusted = AXIsProcessTrusted()
         if !trusted {
@@ -572,11 +584,29 @@ final class InputInjector: @unchecked Sendable {
         switch msg.type {
         case "mouse":
             let type = msg.event_type ?? 0
-            guard type != 4 else { return }
+            if type == 4 {
+                if !targetAppHasOpenFloatingPopover() {
+                    scheduleHostCursorRestore(delayMs: 15, forceEvenIfPopoverOpen: true)
+                }
+                return
+            }
             let point = CGPoint(
                 x: mainBounds.origin.x + CGFloat(msg.x ?? 0),
                 y: mainBounds.origin.y + CGFloat(msg.y ?? 0)
             )
+            if type == 0 {
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - lastHoverTime < 0.03 { return }
+                lastHoverTime = now
+                guard hoverCursorSync && !silentMode else { return }
+                CGWarpMouseCursorPosition(point)
+                CGAssociateMouseAndMouseCursorPosition(1)
+                if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+                    move.post(tap: .cghidEventTap)
+                }
+                inspectAndEmitCursorShape()
+                return
+            }
             let button = msg.button ?? 0
             let clickCount = Int64(msg.click_count ?? 1)
             let cgButton: CGMouseButton = button == 1 ? .right : (button == 2 ? .center : .left)
@@ -597,15 +627,46 @@ final class InputInjector: @unchecked Sendable {
             var dx: Int64 = 0
             var dy: Int64 = 0
             if type == 1 {
+                if isRemoteMouseButtonDown {
+                    if let strayUp = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: lastMouseEventPoint ?? point, mouseButton: .left) {
+                        strayUp.post(tap: .cghidEventTap)
+                    }
+                    usleep(10_000)
+                }
+                isRemoteMouseButtonDown = true
                 lastMouseEventPoint = point
+                captureHostCursorBeforeWarp()
+                CGWarpMouseCursorPosition(point)
+                CGAssociateMouseAndMouseCursorPosition(1)
+                if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: cgButton) {
+                    move.post(tap: .cghidEventTap)
+                }
+                usleep(8_000)
             } else if type == 3 {
+                pendingCursorRestore?.cancel()
+                pendingCursorRestore = nil
                 if let prev = lastMouseEventPoint {
                     dx = Int64((point.x - prev.x).rounded())
                     dy = Int64((point.y - prev.y).rounded())
                 }
                 lastMouseEventPoint = point
             } else if type == 2 {
+                isRemoteMouseButtonDown = false
                 lastMouseEventPoint = nil
+                pendingCursorRestore?.cancel()
+                pendingCursorRestore = nil
+                let elapsedSinceDown = CFAbsoluteTimeGetCurrent() - lastMouseDownPostedAt
+                if elapsedSinceDown >= 0 && elapsedSinceDown < 0.016 {
+                    let remainUS = useconds_t(((0.016 - elapsedSinceDown) * 1_000_000).rounded())
+                    if remainUS > 0 {
+                        usleep(remainUS)
+                    }
+                }
+                if let cur = CGEvent(source: nil)?.location,
+                   hypot(cur.x - point.x, cur.y - point.y) > 2.0 {
+                    CGWarpMouseCursorPosition(point)
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                }
                 if cgButton == .left, let top = topmostWindowAtPoint(point), top.windowID != 0 {
                     if top.layer == 0 || top.layer <= 25 {
                         onNormalWindowInteracted?(top.windowID)
@@ -631,12 +692,24 @@ final class InputInjector: @unchecked Sendable {
                 }
                 Self.applyModifierFlags(flags, to: ev)
                 ev.post(tap: .cghidEventTap)
+                if type == 1 {
+                    lastMouseDownPostedAt = CFAbsoluteTimeGetCurrent()
+                }
+            }
+            if type == 1 || type == 3 {
+                mouseClickInspectGen &+= 1
+                isHostCursorRestored = false
             }
             if type == 2 && (!flags.isEmpty || !activeInjectedModifiers.isEmpty) {
                 releaseAllInjectedModifiers()
             }
-            if type == 0 || type == 1 || type == 2 {
-                inspectAndEmitCursorShape()
+            if type == 2 {
+                if cgButton == .left {
+                    schedulePostClickCursorInspection()
+                } else {
+                    inspectAndEmitCursorShape()
+                }
+                scheduleHostCursorRestore(delayMs: 180)
             }
 
         case "scroll":
@@ -1269,7 +1342,14 @@ final class InputInjector: @unchecked Sendable {
             dragOutEmittedForCurrentDrag = false
         }
 
-        if type == 1 || type == 2 {
+        if type == 1 || type == 3 {
+            mouseClickInspectGen &+= 1
+            isHostCursorRestored = false
+        }
+
+        if type == 2 && cgButton == .left {
+            schedulePostClickCursorInspection()
+        } else if type == 2 {
             inspectAndEmitCursorShape()
         }
 
@@ -1283,11 +1363,28 @@ final class InputInjector: @unchecked Sendable {
         }
     }
 
-    private func inspectAndEmitCursorShape() {
+    private func schedulePostClickCursorInspection() {
+        mouseClickInspectGen &+= 1
+        let gen = mouseClickInspectGen
+        isHostCursorRestored = false
+        // Sample after +50ms (forceEmit) and +110ms once AppKit / WebKit / Electron has processed the click
+        // at the warped coordinates (avoiding transient 0ms stale I-beam readings from a prior focused field).
+        for (delayMs, shouldForce) in [(50, true), (110, false)] {
+            injectQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+                guard let self,
+                      self.mouseClickInspectGen == gen,
+                      !self.isRemoteMouseButtonDown,
+                      !self.isHostCursorRestored else { return }
+                self.inspectAndEmitCursorShape(forceEmit: shouldForce)
+            }
+        }
+    }
+
+    private func inspectAndEmitCursorShape(forceEmit: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let kind = Self.classifySystemCursor()
-            if kind != self.lastCursorKind {
+            if forceEmit || kind != self.lastCursorKind {
                 self.lastCursorKind = kind
                 self.onCursorKindChanged?(kind)
             }
@@ -1319,15 +1416,87 @@ final class InputInjector: @unchecked Sendable {
                 return name
             }
         }
-        // Heuristic fallback for custom app I-beam/hand cursors based on hotspot geometry
-        let hs = current.hotSpot
-        let sz = current.image.size
-        if sz.width > 0 && sz.height > 0 {
-            if abs(hs.x - sz.width / 2) < 3 && abs(hs.y - sz.height / 2) < 3 && sz.height >= sz.width {
-                return "ibeam"
-            }
+        if isSlenderIBeamGlyph(current.image, hotSpot: current.hotSpot) {
+            return "ibeam"
         }
         return "arrow"
+    }
+
+    /// Rasterizes `image` into a 32x32 alpha buffer to distinguish genuine custom I-beam cursors
+    /// (tall, slender vertical stem with centered hotspot) from square centered-hotspot cursors
+    /// (`openHand`, `closedHand`, `crosshair`, `resizeUpDown`, etc.) whose WindowServer single-scale
+    /// TIFF representation does not byte-match multi-representation `NSCursor` system constants.
+    @MainActor
+    private static func isSlenderIBeamGlyph(_ image: NSImage, hotSpot: NSPoint) -> Bool {
+        let sz = image.size
+        guard sz.width > 0, sz.height > 0 else { return false }
+        let hsNormX = Double(hotSpot.x / sz.width)
+        let hsNormY = Double(hotSpot.y / sz.height)
+        guard abs(hsNormX - 0.5) <= 0.20 && abs(hsNormY - 0.5) <= 0.24 else {
+            return false
+        }
+
+        let grid = 32
+        var buf = [UInt8](repeating: 0, count: grid * grid * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &buf,
+            width: grid,
+            height: grid,
+            bitsPerComponent: 8,
+            bytesPerRow: grid * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: CGRect(x: 0, y: 0, width: grid, height: grid), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        var minX = grid
+        var maxX = -1
+        var minY = grid
+        var maxY = -1
+        var thinRows = 0
+        var activeRows = 0
+
+        for y in 0..<grid {
+            var rowMinX = grid
+            var rowMaxX = -1
+            for x in 0..<grid {
+                if buf[(y * grid + x) * 4 + 3] >= 36 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                    if x < rowMinX { rowMinX = x }
+                    if x > rowMaxX { rowMaxX = x }
+                }
+            }
+            if rowMaxX >= rowMinX {
+                activeRows += 1
+                if (rowMaxX - rowMinX + 1) <= 8 {
+                    thinRows += 1
+                }
+            }
+        }
+
+        guard maxX >= minX, maxY >= minY, activeRows >= 12 else { return false }
+        let glyphW = maxX - minX + 1
+        let glyphH = maxY - minY + 1
+        guard glyphH >= 14,
+              glyphW >= 1,
+              glyphW <= 14,
+              Double(glyphH) >= Double(glyphW) * 1.85,
+              Double(thinRows) >= Double(activeRows) * 0.55 else {
+            return false
+        }
+
+        let glyphMidX = (Double(minX + maxX) + 1.0) / (2.0 * Double(grid))
+        return abs(hsNormX - glyphMidX) <= 0.18
     }
 
     private static let modifierKeySequence: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
