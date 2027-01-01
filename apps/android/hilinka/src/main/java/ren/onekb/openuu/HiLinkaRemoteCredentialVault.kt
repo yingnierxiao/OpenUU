@@ -31,6 +31,7 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     private var cancellation:CancellationSignal?=null
     private var dialog:AlertDialog?=null
     private var secureInput:EditText?=null
+    private var preview:HiLinkaCredentialPreview?=null
     private var generation=0L
     private var secureWasSet=false
     private var securing=false
@@ -157,11 +158,18 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
                         }
                         if(token==generation&&valid())secret?.let {
                             completion="deliver"
-                            onSecret(it)
-                            Log.i("HiLinkaCredential","stage=deliver outcome=completed")
+                            // 核对的是本次解密后的实际发送字节；片段仅留在禁止截图的本地窗口。
+                            preview=HiLinkaCredentialPreview(activity,it.copyOf()).also { confirmation ->
+                                confirmation.show({token==generation&&valid()},{value->
+                                    try {
+                                        onSecret(value)
+                                        Log.i("HiLinkaCredential","stage=deliver outcome=completed")
+                                    } catch(error:Exception) { failed("deliver",error,onResult) }
+                                },{message->if(token==generation){cancel();if(message!=null)onResult(message)}})
+                            }
                         }
                     }catch(error:Exception){failed(completion,error,onResult)}
-                    finally{secret?.fill(0);initial?.fill(0);if(token==generation)cancel()}
+                    finally{secret?.fill(0);initial?.fill(0);if(token==generation&&preview==null)cancel()}
                 }
                 override fun onAuthenticationError(code:Int,message:CharSequence){initial?.fill(0);if(token==generation){Log.i("HiLinkaCredential","stage=biometric outcome=cancelled code=$code");cancel();onResult("生物识别已取消或不可用")}}
             })
@@ -169,5 +177,5 @@ class HiLinkaRemoteCredentialVault(private val activity:Activity) {
     }
 
     /** 会话切换、断开或超时取消系统验证，恢复此前的窗口保护状态。 */
-    fun cancel(){timeoutResult=null;generation++;main.removeCallbacks(timeout);cancellation?.cancel();cancellation=null;secureInput?.text?.clear();secureInput=null;dialog?.dismiss();dialog=null;if(securing&&!secureWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);securing=false}
+    fun cancel(){val confirmation=preview;preview=null;confirmation?.close();timeoutResult=null;generation++;main.removeCallbacks(timeout);cancellation?.cancel();cancellation=null;secureInput?.text?.clear();secureInput=null;dialog?.dismiss();dialog=null;if(securing&&!secureWasSet)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);securing=false}
 }
