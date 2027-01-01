@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Microsoft.Win32;
+using OpenUU.Shared;
 
 namespace OpenUU.HiLinkaNative;
 
@@ -21,7 +22,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
     private string _nonce = "", _sid = "", _name = "";
     private char[]? _password;
     private long _deadline;
-    private bool _consumed;
+    private bool _consumed, _probed;
     private string _failure = "";
 
     /// <summary>凭据通道仅允许 SYSTEM，且命名空间隔离到当前交互会话。</summary>
@@ -57,13 +58,25 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
             ClearCore(); _sid = sid; _name = name; _password = password.ToCharArray();
             _nonce = Guid.NewGuid().ToString("N"); _deadline = Environment.TickCount64 + 15_000;
             _changed.Set();
+            Trace("queued");
         }
     }
 
     /// <summary>调用端根据 WTS 状态确认成功；认证失败和超时都不自动重试。</summary>
     internal string Failure
     {
-        get { lock (_gate) return _failure.Length > 0 ? _failure : _nonce.Length > 0 && Environment.TickCount64 >= _deadline ? "系统未确认解锁，请检查密码后重新验证" : ""; }
+        get
+        {
+            lock (_gate)
+            {
+                if (_server.IsFaulted) return "系统凭据通道异常，请检查远控服务日志";
+                if (_failure.Length > 0) return _failure;
+                if (_nonce.Length == 0 || Environment.TickCount64 < _deadline) return "";
+                return !_probed ? "Windows 凭据组件未响应，请检查系统登录组件" :
+                    !_consumed ? "Windows 凭据组件未取用授权，请检查系统登录组件" :
+                    "Windows 尚未确认登录结果，请检查系统登录日志";
+            }
+        }
     }
 
     /// <summary>生命周期结束时清零缓冲并撤销交付能力。</summary>
@@ -73,7 +86,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
     private void ClearCore()
     {
         if (_password != null) Array.Clear(_password);
-        _password = null; _nonce = ""; _sid = ""; _name = ""; _deadline = 0; _consumed = false; _failure = "";
+        _password = null; _nonce = ""; _sid = ""; _name = ""; _deadline = 0; _consumed = false; _probed = false; _failure = "";
     }
 
     /// <summary>管道只接受 SYSTEM 本机会话，禁止网络身份连接。</summary>
@@ -101,7 +114,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
             catch (Exception error) when (error is IOException or OperationCanceledException or ArgumentException or InvalidOperationException)
-            { /* 连接中断或无效请求不重试凭据，不记录请求正文。 */ }
+            { Trace("pipe_failed", error.HResult); }
         }
     }
 
@@ -122,7 +135,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
                 if (operation == 1)
                 {
                     writer.Write(ready ? 1 : 0);
-                    if (ready) { HiLinkaPipeProtocol.WriteString(writer, _nonce); HiLinkaPipeProtocol.WriteString(writer, _sid); }
+                    if (ready) { if (!_probed) { _probed = true; Trace("provider_probed"); } HiLinkaPipeProtocol.WriteString(writer, _nonce); HiLinkaPipeProtocol.WriteString(writer, _sid); }
                 }
                 else if (operation == 2)
                 {
@@ -130,7 +143,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
                     writer.Write(ready ? 1 : 0);
                     if (ready)
                     {
-                        _consumed = true;
+                        _consumed = true; Trace("provider_consumed");
                         int split = _name.IndexOf('\\');
                         HiLinkaPipeProtocol.WriteString(writer, split < 0 ? "" : _name[..split]);
                         HiLinkaPipeProtocol.WriteString(writer, split < 0 ? _name : _name[(split + 1)..]);
@@ -142,6 +155,7 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
                 else if (operation == 3)
                 {
                     int status = input.ReadInt32(); _ = input.ReadInt32();
+                    if (nonce == _nonce) Trace("system_report", status);
                     if (nonce == _nonce && status < 0) _failure = "系统拒绝登录密码，请检查后重新验证";
                     writer.Write(1);
                 }
@@ -152,6 +166,9 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
         }
         finally { if (output.TryGetBuffer(out var buffer)) Array.Clear(buffer.Array!); }
     }
+
+    /// <summary>只记录固定阶段与数字错误码，禁止记录密码、挑战、账户或请求正文。</summary>
+    private static void Trace(string stage, int code = 0) => OpenUULogger.Shared.Info("UNLOCK", $"stage={stage} code=0x{unchecked((uint)code):X8}");
 
     /// <summary>先取消所有在途读取，再释放通知对象，不能留下可复用的密码。</summary>
     public void Dispose()
