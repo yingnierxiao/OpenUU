@@ -8,9 +8,11 @@ using System.Security.Principal;
 internal static class Program
 {
     /// <summary>覆盖单次使用、目标变化、撤权、超时和分帧边界。</summary>
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
         HiLinkaPipeDispatcherChecks.Run();
+        await HiLinkaPipeAuthenticationChecks.Run();
+        if (args.Contains("--pipe-only", StringComparer.Ordinal)) return;
         // SYSTEM 默认对象所有者可能为管理员组；事件必须显式声明与运行时校验一致的所有者。
         var eventSecurity = HiLinkaUnlockEvent.CreateSecurity();
         Check(eventSecurity.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier eventOwner && eventOwner.IsWellKnown(WellKnownSidType.LocalSystemSid), "解锁事件必须显式由 SYSTEM 拥有");

@@ -103,11 +103,10 @@ internal sealed class HiLinkaUnlockBroker : IDisposable
             try
             {
                 await pipe.WaitForConnectionAsync(_stop.Token);
-                bool system = false;
-                pipe.RunAsClient(() => { using var identity = WindowsIdentity.GetCurrent(); system = identity.IsSystem; });
-                if (!system || !HiLinkaPipeProtocol.ClientInSession(pipe, Process.GetCurrentProcess().SessionId)) continue;
                 using var expiry = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); expiry.CancelAfter(3000);
-                var command = await HiLinkaPipeProtocol.ReadFrame(pipe, 1024, expiry.Token);
+                var command = await HiLinkaPipeProtocol.ReadAuthenticatedFrame(pipe, 1024,
+                    Process.GetCurrentProcess().SessionId, identity => identity.IsSystem, expiry.Token);
+                if (command == null) continue;
                 byte[] response = BuildResponse(command);
                 try { await HiLinkaPipeProtocol.WriteFrame(pipe, response, expiry.Token); }
                 finally { Array.Clear(response); }

@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Principal;
 
 namespace OpenUU.HiLinkaNative;
 
@@ -18,6 +19,21 @@ internal static class HiLinkaPipeProtocol
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out uint process)) return false;
         try { using var client = System.Diagnostics.Process.GetProcessById((int)process); return client.SessionId == session; }
         catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>先读取有界首帧再取得客户端令牌；Windows 在读取数据前不能可靠执行管道模拟。</summary>
+    internal static async Task<byte[]?> ReadAuthenticatedFrame(NamedPipeServerStream pipe, int limit, int session,
+        Func<WindowsIdentity, bool> authorize, CancellationToken cancellation)
+    {
+        byte[] frame = await ReadFrame(pipe, limit, cancellation).ConfigureAwait(false);
+        bool accepted = false, transferred = false;
+        try
+        {
+            pipe.RunAsClient(() => { using var identity = WindowsIdentity.GetCurrent(); accepted = authorize(identity); });
+            if (accepted && ClientInSession(pipe, session)) { transferred = true; return frame; }
+            return null;
+        }
+        finally { if (!transferred) Array.Clear(frame); }
     }
 
     /// <summary>帧头是小端无符号长度，先校验再分配。</summary>

@@ -43,11 +43,15 @@ internal static class HiLinkaHostServiceWorker
             try
             {
                 await pipe.WaitForConnectionAsync(stop.Token);
-                string? caller = null; pipe.RunAsClient(() => { using var identity = WindowsIdentity.GetCurrent(); caller = identity.User?.Value; });
-                if (caller != owner || !HiLinkaPipeProtocol.ClientInSession(pipe, Process.GetCurrentProcess().SessionId)) continue;
+                using var initial = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                initial.CancelAfter(3000);
+                byte[]? first = await HiLinkaPipeProtocol.ReadAuthenticatedFrame(pipe, 262_144,
+                    Process.GetCurrentProcess().SessionId, identity => identity.User?.Value == owner, initial.Token);
+                if (first == null) continue;
                 while (pipe.IsConnected && !stop.IsCancellationRequested)
                 {
-                    byte[] frame = await HiLinkaPipeProtocol.ReadFrame(pipe, 262_144, stop.Token);
+                    byte[] frame = first ?? await HiLinkaPipeProtocol.ReadFrame(pipe, 262_144, stop.Token);
+                    first = null;
                     object response;
                     try
                     {
@@ -72,6 +76,7 @@ internal static class HiLinkaHostServiceWorker
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) { /* 首帧超时只撤销当前管道，不终止服务。 */ }
             catch (IOException) { /* 管道关闭即撤销该用户的被控会话，不保留凭据或监听。 */ }
             finally { if (host != null) HiLinkaNativeRuntime.ServiceDispatcher.Invoke(host.Dispose); }
         }
