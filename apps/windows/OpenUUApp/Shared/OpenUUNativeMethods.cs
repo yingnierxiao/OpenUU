@@ -288,6 +288,10 @@ internal static unsafe class OpenUUNativeMethods
         nuint pngLen,
         float hotspotX,
         float hotspotY
+
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_cursor_position(IntPtr rt, float x, float y);
     );
 
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]

@@ -17,6 +17,10 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private val cursor=HiLinkaRemoteCursor(activity,pointer)
     private var relative=false
     private var cursorVisible=true
+    /** 键盘遮挡平移模式:Rune 上报的可视矩形已避开键盘,纹理按宽度放大并随远程光标平移。 */
+    private var keyboardPan=false
+    /** 最近一次被控端光标归一化纵坐标,由 cursor_position 事件更新。 */
+    private var cursorYNorm=0.5f
     private var pressed=false
     private var touchX=0f
     private var touchY=0f
@@ -39,13 +43,13 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         pointer.reportedSize(stats.width,stats.height)
         hasFrame=true
         aspect=stats.actualWidth.coerceAtLeast(1).toFloat()/stats.actualHeight.coerceAtLeast(1)
-        fit()
+        if(keyboardPan)applyPan()else fit()
     }},onRequestKeyframe={OpenUUNativeBridge.nativeRequestKeyframe(handle,windowId)})
     init {
         texture.surfaceTextureListener=this
         container.addView(texture)
         container.addView(cursor)
-        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->releasePointer();fit()}
+        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->releasePointer();if(keyboardPan)applyPan()else fit()}
         texture.setOnTouchListener {view,event->
             if(released||!hasFrame)return@setOnTouchListener false
             when(event.actionMasked) {
@@ -84,6 +88,35 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)}
     /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */
     fun configure(settings:JSONObject){releasePointer();relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
+    /** 被控端光标归一化位置更新;键盘平移模式下让光标附近区域保持可见。 */
+    fun cursorPos(x:Float,y:Float){
+        if(!y.isFinite())return
+        cursorYNorm=y.coerceIn(0f,1f)
+        if(keyboardPan)applyPan()
+    }
+
+    /** 键盘开合切换平移模式;关闭时恢复整屏适配布局。 */
+    fun setKeyboardPan(enabled:Boolean){
+        if(keyboardPan==enabled)return
+        keyboardPan=enabled
+        if(enabled)applyPan()else{texture.translationY=0f;fit()}
+    }
+
+    /** 平移模式:纹理按视口宽度等比放大,纵向随远程光标平移并夹紧在可视范围内。 */
+    private fun applyPan(){
+        if(container.width<=0||container.height<=0||aspect<=0f)return
+        val width=container.width
+        val height=(width/aspect).toInt().coerceAtLeast(1)
+        if(texture.layoutParams?.width!=width||texture.layoutParams?.height!=height){
+            texture.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+            cursor.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+        }
+        val offset=RemoteViewportPan.offsetY(height.toFloat(),container.height.toFloat(),cursorYNorm)
+        texture.translationY=offset
+        cursor.translationY=offset
+        cursor.invalidate()
+    }
+
     /** 纹理和光标共享相同的有效视频区域，黑边不参与输入坐标计算。 */
     private fun fit() {
         if(container.width<=0||container.height<=0)return

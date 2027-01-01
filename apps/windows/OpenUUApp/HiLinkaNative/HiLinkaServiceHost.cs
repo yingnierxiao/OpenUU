@@ -15,6 +15,9 @@ internal sealed class HiLinkaServiceHost : IDisposable
     private readonly HiLinkaHostDesktopControl _desktop;
     private readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _cursorTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private POINT _lastReportedCursor;
+    private bool _hasReportedCursor;
     private long _lease;
     private string _binding = "";
     private ushort _port;
@@ -34,12 +37,14 @@ internal sealed class HiLinkaServiceHost : IDisposable
         _capture.OnEncodedAudio = (codec, flags, channels, rate, pts, data) => _bridge.SendAudioFrame(codec, flags, channels, rate, pts, data);
         _capture.OnTopologyChanged = windows => { _bridge.SendWindowTopology(windows); _power.SetEnabled(windows.Count > 0); };
         _input.OnCursorKindChanged = _bridge.SendCursorUpdate;
+        // 会话期间节流上报光标归一化位置,客户端键盘打开时据此平移视口。
+        _cursorTimer.Tick += (_, _) => ReportCursorPosition();
         _input.OnNormalWindowInteracted = _capture.NotifyWindowInteracted;
         _input.OnRequestSas = () => { using var signal = EventWaitHandle.OpenExisting(OpenUU.Service.OpenUUServiceConstants.TriggerSasEventName); signal.Set(); };
         _bridge.OnStatus = message => _ui.BeginInvoke(() =>
         {
-            if (message.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase)) { _desktop.Begin(); _capture.RequestAllKeyframes(); }
-            else if (message.Contains("disconnected", StringComparison.OrdinalIgnoreCase)) { _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); }
+            if (message.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase)) { _desktop.Begin(); _capture.RequestAllKeyframes(); _cursorTimer.Start(); }
+            else if (message.Contains("disconnected", StringComparison.OrdinalIgnoreCase)) { _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); _cursorTimer.Stop(); }
         });
         _bridge.OnControlEvent = message => _ui.BeginInvoke(() => Receive(message));
         _timer.Tick += (_, _) => { if (_lease <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) Stop(); else _desktop.Tick(); };
@@ -107,8 +112,28 @@ internal sealed class HiLinkaServiceHost : IDisposable
     }
 
     /// <summary>停止采集和凭据交付；断开后释放显示器电源断言。</summary>
-    private void Stop() { if (_stopped) return; _stopped = true; _running = false; _port = 0; _accessCode = ""; _bridge.StopHost(); _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); }
+    private void Stop() { if (_stopped) return; _stopped = true; _running = false; _port = 0; _accessCode = ""; _cursorTimer.Stop(); _bridge.StopHost(); _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); }
+
+    /// <summary>采样物理光标并按虚拟屏幕归一化;位置变化超过千分之二才上报,避免占满控制通道。</summary>
+    private void ReportCursorPosition()
+    {
+        if (!Win32Interop.GetCursorPos(out var point)) return;
+        // 与 InputInjector 一致,用虚拟屏幕度量归一化,避免依赖 WinForms 类型。
+        var vx = Win32Interop.GetSystemMetrics(Win32Interop.SM_XVIRTUALSCREEN);
+        var vy = Win32Interop.GetSystemMetrics(Win32Interop.SM_YVIRTUALSCREEN);
+        var vw = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXVIRTUALSCREEN);
+        var vh = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYVIRTUALSCREEN);
+        if (vw <= 0 || vh <= 0) return;
+        var x = (point.X - vx) / (float)vw;
+        var y = (point.Y - vy) / (float)vh;
+        if (!float.IsFinite(x) || !float.IsFinite(y) || x is < 0f or > 1f || y is < 0f or > 1f) return;
+        if (_hasReportedCursor &&
+            Math.Abs(_lastReportedCursor.X - point.X) < 2 && Math.Abs(_lastReportedCursor.Y - point.Y) < 2) return;
+        _lastReportedCursor = point;
+        _hasReportedCursor = true;
+        _bridge.SendCursorPosition(x, y);
+    }
 
     /// <summary>服务连接关闭后，原生媒体和所有短期授权一起释放。</summary>
-    public void Dispose() { _timer.Stop(); Stop(); _desktop.Dispose(); _input.Dispose(); _capture.Dispose(); _bridge.Dispose(); _power.Dispose(); }
+    public void Dispose() { _timer.Stop(); _cursorTimer.Stop(); Stop(); _desktop.Dispose(); _input.Dispose(); _capture.Dispose(); _bridge.Dispose(); _power.Dispose(); }
 }

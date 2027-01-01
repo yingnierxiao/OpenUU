@@ -75,6 +75,8 @@ message ControlEnvelope {
     // HiLinka native-only desktop controls. Never route credentials through web UI.
     DesktopCommand desktop_command = 79;
     DesktopState desktop_state = 80;
+    // 被控端光标在屏幕上的归一化位置，供移动端键盘打开时平移视口。旧版本忽略该字段。
+    CursorPosition cursor_position = 81;
   }
 }
 
@@ -296,6 +298,12 @@ message CursorUpdate {
   bytes png_data = 2;
   float hotspot_x = 3;
   float hotspot_y = 4;
+}
+
+// 被控端物理光标位置，x/y 为相对主屏的归一化坐标（0..1），由被控端节流上报。
+message CursorPosition {
+  float x = 1;
+  float y = 2;
 }
 
 message Ping {

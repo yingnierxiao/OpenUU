@@ -598,6 +598,15 @@ public sealed unsafe class OpenUUBridge : IDisposable
         }
     }
 
+    /// <summary>上报被控端光标归一化位置，供客户端在键盘遮挡时平移视口。</summary>
+    public void SendCursorPosition(float x, float y)
+    {
+        if (_disposed || _runtime == IntPtr.Zero) return;
+        if (!float.IsFinite(x) || !float.IsFinite(y)) return;
+        if (x is < 0f or > 1f || y is < 0f or > 1f) return;
+        OpenUUNativeMethods.openuu_send_cursor_position(_runtime, x, y);
+    }
+
     public void SendWindowTopology(IReadOnlyList<WindowTopologyItem> items)
     {
         if (_disposed || _runtime == IntPtr.Zero) return;

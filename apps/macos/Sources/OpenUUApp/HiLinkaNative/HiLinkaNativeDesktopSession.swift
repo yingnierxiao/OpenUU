@@ -193,6 +193,11 @@ final class HiLinkaNativeDesktopSession {
                 }
                 manager.onTopologyChanged = { items in sender.sendWindowTopology(items, generation: generation, session: current) }
                 manager.onWindowContentInset = { [weak self] id, inset in self?.injector.setContentInset(for: id, inset: inset) }
+                // 会话期间节流上报光标位置,客户端键盘打开时据此平移视口。
+                injector.onCursorPositionChanged = { x, y in
+                    generation.sendIfCurrent(current) { sender.sendCursorPosition(x: x, y: y) }
+                }
+                injector.startCursorPositionReporting()
                 // 只在本代采集会话中唤醒显示器；锁屏认证仍由系统处理。
                 let power = sleepPreventer
                 power.updateState(hostListening: hostRunning, activeClientConnected: true, preventDisplaySleepDuringSession: true)
@@ -222,6 +227,7 @@ final class HiLinkaNativeDesktopSession {
 
     /// 结束客户端会话同时清除其画质配置，下一位客户端必须重新提供自己的设置。
     private func stopCapture() {
+        injector.stopCursorPositionReporting()
         sleepPreventer.updateState(hostListening: hostRunning, activeClientConnected: false, preventDisplaySleepDuringSession: true)
         errorMessage = ""
         desktopControl.finish(); privacyScreen?.close(); privacyScreen = nil; generation.advance(); capture?.retire(); capture = nil; clientQuality = .default }

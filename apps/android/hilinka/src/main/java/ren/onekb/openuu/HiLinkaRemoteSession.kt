@@ -34,9 +34,14 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     private val main=Handler(Looper.getMainLooper())
     private var host=0L
-    private var viewer=0L
+    private val lifecycle=RemoteSessionLifecycle()
+    private var viewer:Long
+        get()=lifecycle.viewer
+        set(value){lifecycle.viewer=value}
     private var profile=JSONObject()
-    @Volatile private var expires=0L
+    private var expires:Long
+        get()=lifecycle.leaseExpires
+        set(value){lifecycle.leaseExpires=value}
     private var binding=""
     private var target=""
     private var peerPlatform=""
@@ -70,7 +75,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     @Volatile private var frameGate=HiLinkaRemoteFrameGate()
     private val requestScheduled=java.util.concurrent.atomic.AtomicBoolean(false)
     private val keyframeRequests=HashMap<Int,Long>()
-    private val tick=object:Runnable {override fun run(){if(expires<=System.currentTimeMillis()/1000)invalidate();main.postDelayed(this,1000)}}
+    private val tick=object:Runnable {override fun run(){if(lifecycle.shouldInvalidate(System.currentTimeMillis()/1000))invalidate();main.postDelayed(this,1000)}}
     init {
         HiLinkaRemoteDiagnostics.install(activity.applicationContext)
         File(directory).mkdirs()
@@ -128,8 +133,17 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                     keyboard?.release();keyboard=null
                     if(request.optBoolean("enabled")){
                         HiLinkaRemoteDiagnostics.event("keyboard.open")
-                        keyboard=HiLinkaRemoteKeyboard(activity,peerPlatform=="macos",valid,{text->if(OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)!=0){status="远端文字发送失败";keyboard?.hide()}},{code,down,repeat,mods->if(OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,down,repeat,mods)!=0){status="远端按键发送失败"}}).also{it.show()}
+                        // 句柄在创建时冻结:会话清理认领清零后,抬起与文本提交仍发向原句柄
+                        val sends=HiLinkaKeyboardSends(viewer,id,
+                            {handle,window,text->OpenUUNativeBridge.nativeSendTextCommit(handle,window,text)==0},
+                            {handle,window,code,down,repeat,mods->OpenUUNativeBridge.nativeSendKeyEvent(handle,window,code,down,repeat,mods)==0},
+                            {status="远端按键发送失败"},
+                            {status="远端文字发送失败";keyboard?.hide()})
+                        keyboard=HiLinkaRemoteKeyboard(activity,peerPlatform=="macos",valid,sends.textCommit,sends.keyEvent).also{it.show()}
                     }
+                    // 键盘开合切换远控画面平移模式,纹理随被控端光标避开键盘遮挡。
+                    val panEnabled=request.optBoolean("enabled")
+                    for(surface in surfaces.values)surface.setKeyboardPan(panEnabled)
                 }else{
                     val key=request.getString("key")
                     val code=HiLinkaRemoteKeys.named(key)?:error("不支持的远端按键")
@@ -244,6 +258,12 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 cursorKind=event.optString("kind").ifBlank{"arrow"}
                 for(surface in surfaces.values)surface.cursorKind(cursorKind)
             }
+            "cursor_position"->{
+                // 被控端光标归一化位置:键盘平移模式下让光标附近区域露在键盘上方。
+                val x=event.optDouble("x",Double.NaN).toFloat()
+                val y=event.optDouble("y",Double.NaN).toFloat()
+                for(surface in surfaces.values)surface.cursorPos(x,y)
+            }
         }
     }}
     fun viewerVideo(token:Long,codec:Int,flags:Int,id:Int,ts:Long,w:Int,h:Int,data:ByteArray){
@@ -278,14 +298,20 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     fun startHost(){check(expires>System.currentTimeMillis()/1000&&profile.optBoolean("host_enabled"));val result=OpenUUNativeBridge.nativeStartHost(host,port,accessCode);check(result.substringBefore(":").toIntOrNull()?.let{it>0}==true){"无法监听私网被控端口"};hostRunning=true;error=""}
     fun sendFrame(codec:Int,flags:Int,ts:Long,w:Int,h:Int,data:ByteArray){if(isHostAuthorized()&&subscribed)OpenUUNativeBridge.nativeSendVideoFrame(host,codec,flags,DESKTOP,ts,w,h,data,data.size)}
     private fun stopHost(){pending=false;hostRunning=false;subscribed=false;OpenUUNativeBridge.nativeStopHost(host);activity.stopService(Intent(activity,HiLinkaRemoteCaptureService::class.java))}
-    /** 仅在真实会话结束时记录固定原因，不记录身份、挑战、剪贴板或凭据。 */
+    /** 仅在真实会话结束时记录固定原因,不记录身份、挑战、剪贴板或凭据。
+     *  空闲或已结束的清理幂等跳过:closed 每个会话恰好记录一次(句柄经生命周期认领)。 */
     private fun disconnectViewer(reason:String){
+        val handle=lifecycle.claimSession()?:return
+        closeViewerSession(handle,reason)
+    }
+    private fun closeViewerSession(handle:Long,reason:String){
         keyboard?.release();keyboard=null
         HiLinkaRemoteDiagnostics.event("connect.closed")
-        if(viewer!=0L)android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();if(viewer!=0L){OpenUUNativeBridge.nativeDisconnect(viewer);OpenUUNativeBridge.nativeDestroyRuntime(viewer);viewer=0}}
+        android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();OpenUUNativeBridge.nativeDisconnect(handle);OpenUUNativeBridge.nativeDestroyRuntime(handle);viewer=0
+    }
     /** 应用进入后台时取消凭据验证，生物识别自身的焦点变化不等于后台。 */
     fun suspendCredentials(){vault.cancel();pendingUnlock=""}
-    private fun invalidate(){expires=0;stopHost();disconnectViewer("原生授权到期或运行环境失效")}
+    private fun invalidate(){if(lifecycle.invalidate{closeViewerSession(it,"原生授权到期或运行环境失效")})stopHost()}
     fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
     override fun onControl(json:String){val token=generation;main.post {
         if(token!=generation)return@post

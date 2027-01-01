@@ -912,6 +912,11 @@ final class OpenUUBridge: @unchecked Sendable {
         }
     }
 
+    /// 上报被控端光标归一化位置,供客户端在键盘遮挡时平移视口。
+    func sendCursorPosition(x: Float, y: Float) {
+        _ = openuu_send_cursor_position(runtime, x, y)
+    }
+
     func sendWindowTopology(_ items: [WindowTopologyItem], generation: HostCaptureGeneration, session: UInt64) {
         guard let data = try? JSONEncoder().encode(items),
               let json = String(data: data, encoding: .utf8) else { return }

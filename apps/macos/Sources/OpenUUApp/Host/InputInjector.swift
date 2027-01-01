@@ -42,6 +42,10 @@ final class InputInjector: @unchecked Sendable {
     var hoverCursorSync: Bool = true
     var onDebugLog: ((String) -> Void)?
     var onCursorKindChanged: ((String) -> Void)?
+    /// 被控端光标归一化位置回调;x/y 相对所有屏幕并集,原点为屏幕左上角。
+    var onCursorPositionChanged: ((Float, Float) -> Void)?
+    private var cursorPositionTimer: Timer?
+    private var lastReportedCursor: (x: CGFloat, y: CGFloat)?
     var onWindowResized: ((UInt32) -> Void)?
     var onNormalWindowInteracted: ((UInt32) -> Void)?
     var onBeforeCloseWindow: ((CGWindowID) -> Void)?
@@ -1389,6 +1393,47 @@ final class InputInjector: @unchecked Sendable {
                 self.onCursorKindChanged?(kind)
             }
         }
+    }
+
+    /// 开始节流向客户端上报光标位置;仅在远控会话期间调用,停止会话必须配对调用停止方法。
+    @MainActor
+    func startCursorPositionReporting(interval: TimeInterval = 0.15) {
+        stopCursorPositionReporting()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.emitCursorPositionIfNeeded()
+        }
+        // 与用户输入同优先级排队,避免拖慢主线程交互。
+        RunLoop.main.add(timer, forMode: .common)
+        cursorPositionTimer = timer
+    }
+
+    /// 停止光标位置上报并释放定时器。
+    @MainActor
+    func stopCursorPositionReporting() {
+        cursorPositionTimer?.invalidate()
+        cursorPositionTimer = nil
+        lastReportedCursor = nil
+    }
+
+    /// 采样系统光标并节流上报:位置变化超过千分之二才发送,避免每帧 flooding 控制通道。
+    @MainActor
+    private func emitCursorPositionIfNeeded() {
+        // NSEvent.mouseLocation 原点在屏幕左下角,转换为以左上角为原点的归一化坐标。
+        let location = NSEvent.mouseLocation
+        var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for screen in NSScreen.screens {
+            minX = min(minX, screen.frame.minX); minY = min(minY, screen.frame.minY)
+            maxX = max(maxX, screen.frame.maxX); maxY = max(maxY, screen.frame.maxY)
+        }
+        guard maxX > minX, maxY > minY else { return }
+        let x = (location.x - minX) / (maxX - minX)
+        let y = (maxY - location.y) / (maxY - minY)
+        guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else { return }
+        if let last = lastReportedCursor,
+           abs(last.x - x) < 0.002, abs(last.y - y) < 0.002 { return }
+        lastReportedCursor = (x, y)
+        onCursorPositionChanged?(Float(x), Float(y))
     }
 
     @MainActor

@@ -344,6 +344,9 @@ int32_t openuu_send_cursor_update(
     float hotspot_y
 );
 
+/// 上报被控端光标归一化位置 (Host -> Client)。x/y 取值 0..1，供客户端在键盘遮挡时平移视口。
+int32_t openuu_send_cursor_position(OpenUURuntime *rt, float x, float y);
+
 /// Send active window topology list as JSON array (Host -> Client).
 /// Format: [{"window_id":123,"title":"WeChat","width":900,"height":600,"kind":0}]
 int32_t openuu_send_window_topology_json(

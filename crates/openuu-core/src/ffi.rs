@@ -1105,6 +1105,11 @@ enum ControlEventJson {
         hotspot_x: f32,
         hotspot_y: f32,
     },
+    /// 被控端光标归一化位置，供移动端在键盘遮挡时平移视口。
+    CursorPosition {
+        x: f32,
+        y: f32,
+    },
     WindowTopology {
         windows: Vec<WindowSummaryJson>,
     },
@@ -1325,6 +1330,10 @@ fn envelope_to_json(env: &pb::ControlEnvelope) -> String {
             kind: c.kind.clone(),
             hotspot_x: c.hotspot_x,
             hotspot_y: c.hotspot_y,
+        },
+        Some(pb::control_envelope::Payload::CursorPosition(c)) => ControlEventJson::CursorPosition {
+            x: c.x,
+            y: c.y,
         },
         Some(pb::control_envelope::Payload::WindowTopology(wt)) => {
             ControlEventJson::WindowTopology {
@@ -5896,6 +5905,26 @@ pub unsafe extern "C" fn openuu_send_cursor_update(
             hotspot_x,
             hotspot_y,
         }),
+    )
+}
+
+/// 上报被控端光标的归一化位置（Host -> Client），由被控端节流调用。
+#[no_mangle]
+pub unsafe extern "C" fn openuu_send_cursor_position(
+    rt: *mut OpenUURuntime,
+    x: f32,
+    y: f32,
+) -> i32 {
+    if rt.is_null() {
+        return -1;
+    }
+    // 归一化坐标必须为有限值且落在 0..=1，异常输入直接拒绝，避免污染客户端视口。
+    if !(x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) {
+        return -2;
+    }
+    send_control_async(
+        &*rt,
+        pb::control_envelope::Payload::CursorPosition(pb::CursorPosition { x, y }),
     )
 }
 

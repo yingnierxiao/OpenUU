@@ -549,6 +549,14 @@ impl CoreBridge {
         }
     }
 
+    /// 上报被控端光标归一化位置,供客户端在键盘遮挡时平移视口。
+    pub fn send_cursor_position(&self, x: f32, y: f32) -> i32 {
+        if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return -2;
+        }
+        unsafe { openuu_core::ffi::openuu_send_cursor_position(self.rt, x, y) }
+    }
+
     pub fn send_window_topology(&self, windows: &[WindowTopologyItem]) -> i32 {
         let Ok(json) = serde_json::to_string(windows) else {
             return -1;
