@@ -29,6 +29,12 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private var downAt=0L
     private var moved=false
     private var touching=false
+    /** 双击与双指滚动的纯状态机;判定逻辑独立可测。 */
+    private val gestures=HiLinkaRemoteGestures()
+    /** 当前轻点序列的点击计数,第二次快速轻点为 2。 */
+    private var clickCount=1
+    /** 双指滚动进行中;期间单指不再驱动拖拽。 */
+    private var scrolling=false
     private val longPress=Runnable {if(relative&&touching&&!moved&&!released){pressed=true;sendPointer(1)}}
     private val touchSlop=android.view.ViewConfiguration.get(activity).scaledTouchSlop
     private var aspect=1f
@@ -55,22 +61,33 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN->{
                     touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false;touching=true
+                    clickCount=if(gestures.isSecondTap(event.eventTime,event.x,event.y))2 else 1
                     if(relative)texture.postDelayed(longPress,android.view.ViewConfiguration.getLongPressTimeout().toLong())
                     if(!relative){pointer.move(event.x,event.y,view.width,view.height);pressed=true;sendPointer(1)}
                 }
-                MotionEvent.ACTION_POINTER_DOWN->{releasePointer();moved=true}
+                MotionEvent.ACTION_POINTER_DOWN->{
+                    releasePointer();moved=true
+                    if(event.pointerCount==2){scrolling=true;gestures.scrollBegin((event.getX(0)+event.getX(1))/2f,(event.getY(0)+event.getY(1))/2f)}else scrolling=false
+                }
                 MotionEvent.ACTION_MOVE->{
-                    if(event.pointerCount!=1){releasePointer();return@setOnTouchListener true}
+                    if(event.pointerCount>=2){
+                        if(scrolling&&event.pointerCount==2)sendTwoFingerScroll(event,view)
+                        else {releasePointer();scrolling=false}
+                        return@setOnTouchListener true
+                    }
                     if(kotlin.math.abs(event.x-downX)>touchSlop||kotlin.math.abs(event.y-downY)>touchSlop)moved=true
                     if(relative)pointer.moveRelative(event.x-touchX,event.y-touchY,view.width,view.height) else pointer.move(event.x,event.y,view.width,view.height)
                     touchX=event.x;touchY=event.y
                     sendPointer(if(pressed)3 else 0)
                 }
                 MotionEvent.ACTION_UP->{
-                    if(relative&&!pressed&&!moved&&event.eventTime-downAt<500)pointerAction("left_click")
+                    val quickTap=!moved&&event.eventTime-downAt<500
+                    if(quickTap)gestures.recordTapUp(event.eventTime,event.x,event.y)
+                    if(relative&&!pressed&&quickTap)pointerAction("left_click",clickCount)
                     releasePointer()
                 }
-                MotionEvent.ACTION_CANCEL->releasePointer()
+                MotionEvent.ACTION_POINTER_UP->{scrolling=false;moved=true}
+                MotionEvent.ACTION_CANCEL->{scrolling=false;releasePointer()}
                 else->return@setOnTouchListener true
             }
             cursor.invalidate();true
@@ -85,7 +102,15 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     /** 切换模式或窗口失去焦点时先释放鼠标，避免远端一直处于拖拽状态。 */
     fun releasePointer(){texture.removeCallbacks(longPress);touching=false;moved=true;if(pressed){pressed=false;sendPointer(2)}}
     /** 统一使用当前逻辑坐标发送事件。 */
-    private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,1,0)}
+    private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,clickCount,0)}
+    /** 双指滚动:以 centroid 位移驱动滚轮,不足一格的余量由状态机保留累计。 */
+    private fun sendTwoFingerScroll(event:MotionEvent,view:android.view.View){
+        val x=(event.getX(0)+event.getX(1))/2f
+        val y=(event.getY(0)+event.getY(1))/2f
+        pointer.move(x,y,view.width,view.height)
+        val (dx,dy)=gestures.scrollAccumulate(x,y)
+        if(dx!=0f||dy!=0f)OpenUUNativeBridge.nativeSendScrollEvent(handle,windowId,pointer.remoteX,pointer.remoteY,dx,dy,true,0)
+    }
     /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */
     fun configure(settings:JSONObject){releasePointer();relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
     /** 被控端光标归一化位置更新;键盘平移模式下让光标附近区域保持可见。 */
@@ -130,13 +155,13 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     /** 将主线程收到的远端光标形状应用到当前覆盖层。 */
     fun cursorKind(kind:String){cursor.setKind(kind)}
     /** 工具栏只提供固定按钮和滚轮操作，始终使用当前原生光标的远端位置。 */
-    fun pointerAction(operation:String) {
+    fun pointerAction(operation:String,clickCount:Int=1) {
         check(!released&&hasFrame){"请等待远端画面就绪"}
         when(operation) {
             "left_click","right_click"->{
                 val button=if(operation=="right_click")1 else 0
-                val down=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,1,button,1,0)
-                val up=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,2,button,1,0)
+                val down=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,1,button,clickCount,0)
+                val up=OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,2,button,clickCount,0)
                 check(down==0&&up==0){"鼠标指令发送失败"}
             }
             "scroll_up","scroll_down"->check(OpenUUNativeBridge.nativeSendScrollEvent(handle,windowId,pointer.remoteX,pointer.remoteY,0f,if(operation=="scroll_up")120f else -120f,true,0)==0){"滚轮指令发送失败"}
