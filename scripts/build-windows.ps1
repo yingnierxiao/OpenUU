@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SelfContained = $true,
     [switch]$SkipZip = $false,
     [switch]$SkipInstaller = $false,
