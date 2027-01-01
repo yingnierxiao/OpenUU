@@ -16,7 +16,7 @@ internal sealed class HiLinkaServiceHost : IDisposable
     private readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _cursorTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
-    private POINT _lastReportedCursor;
+    private Win32Interop.POINT _lastReportedCursor;
     private bool _hasReportedCursor;
     private long _lease;
     private string _binding = "";
