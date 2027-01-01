@@ -7,7 +7,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 
-/** 用上游原生 IME 承接输入，Rune 仅显示工具条；每次发送重新核验会话与窗口。 */
+/** 用上游原生 IME 承接输入，Rune 仅显示工具条；每次发送重新核验会话与窗口。
+ *  新按下要求焦点与原会话绑定；硬件按键释放不再要求焦点，但仍绑定原会话（见 HiLinkaKeyGate）。 */
 class HiLinkaRemoteKeyboard(private val activity: Activity, macHost: Boolean, private val valid: () -> Boolean,
     private val sendText: (String) -> Unit, private val sendKey: (Int, Boolean, Boolean, Int) -> Unit) : DirectRemoteImeEditText(activity) {
     private val input = HiLinkaImeBuffer()
@@ -21,7 +22,7 @@ class HiLinkaRemoteKeyboard(private val activity: Activity, macHost: Boolean, pr
         onBackspaceCallback={ repeat -> if(ready()){sendKey(51,true,repeat,0);sendKey(51,false,false,0)} }
         onKeyTapCallback={ code,repeat -> if(ready()){sendKey(code,true,repeat,0);sendKey(code,false,false,0)} }
         onShortcutTapCallback={ code,mods -> tap(code,mods) }
-        onKeyEventCallback={ code,down,repeat,mods -> if(ready()) sendKey(code,down,repeat,mods ?: 0) }
+        onKeyEventCallback=keyEventEmitter({accepting},{hasWindowFocus()},{valid()}){ code,down,repeat,mods -> sendKey(code,down,repeat,mods) }
     }
     fun show() {
         check(valid()){ "远控输入授权已失效" }
@@ -35,4 +36,14 @@ class HiLinkaRemoteKeyboard(private val activity: Activity, macHost: Boolean, pr
     fun hide(){if(accepting)HiLinkaRemoteDiagnostics.event("keyboard.closed");releaseAllActiveHardwarePresses();accepting=false;resetToSentinel();imm.hideSoftInputFromWindow(windowToken,0);clearFocus()}
     fun release(){hide();(parent as? android.view.ViewGroup)?.removeView(this)}
     override fun onWindowFocusChanged(focused:Boolean){super.onWindowFocusChanged(focused);if(!focused)hide()}
+
+    companion object {
+        /** 生产按键事件发送路径(门控规则见 HiLinkaKeyGate);单元测试用该工厂组合真实状态机链路。 */
+        internal fun keyEventEmitter(
+            accepting: () -> Boolean, focused: () -> Boolean, liveSession: () -> Boolean,
+            send: (code: Int, down: Boolean, repeat: Boolean, mods: Int) -> Unit,
+        ): (Int, Boolean, Boolean, Int?) -> Unit = { code, down, repeat, mods ->
+            if (HiLinkaKeyGate.canEmit(down, accepting(), focused(), liveSession())) send(code, down, repeat, mods ?: 0)
+        }
+    }
 }

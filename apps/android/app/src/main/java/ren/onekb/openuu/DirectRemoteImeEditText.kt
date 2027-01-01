@@ -30,15 +30,10 @@ open class DirectRemoteImeEditText(context: Context) : EditText(context) {
     private var internalMutation: Boolean = false
     private var batchEditDepth: Int = 0
     private var committedPrefixLen: Int = 0
-    private val activeHardwarePresses = mutableMapOf<Int, Pair<Int, Int>>()
+    internal val hardwareKeys = HardwareKeyTracker()
 
     fun releaseAllActiveHardwarePresses() {
-        if (activeHardwarePresses.isEmpty()) return
-        val entries = activeHardwarePresses.values.toList()
-        activeHardwarePresses.clear()
-        for ((macCode, downMods) in entries) {
-            onKeyEventCallback?.invoke(macCode, false, false, if (downMods != 0) downMods else null)
-        }
+        hardwareKeys.releaseAllActive { code, down, repeat, mods -> onKeyEventCallback?.invoke(code, down, repeat, mods) }
     }
 
     private fun isComposingNow(): Boolean {
@@ -156,7 +151,7 @@ open class DirectRemoteImeEditText(context: Context) : EditText(context) {
         val explicitMods: Int? = if (mods != 0) mods else null
 
         if (!isDown) {
-            val tracked = activeHardwarePresses.remove(event.keyCode)
+            val tracked = hardwareKeys.remove(event.keyCode)
             if (tracked != null) {
                 val (macCode, downMods) = tracked
                 onKeyEventCallback?.invoke(macCode, false, false, if (downMods != 0) downMods else null)
@@ -175,7 +170,7 @@ open class DirectRemoteImeEditText(context: Context) : EditText(context) {
         if (special != null) {
             if (isDown) {
                 resetToSentinel()
-                activeHardwarePresses[event.keyCode] = special to mods
+                hardwareKeys.press(event.keyCode, special, mods)
             }
             onKeyEventCallback?.invoke(special, isDown, isRepeat, explicitMods)
             return true
@@ -184,7 +179,7 @@ open class DirectRemoteImeEditText(context: Context) : EditText(context) {
             val code = mapShortcutAndroidKeyCode(event.keyCode)
             if (code != null) {
                 resetToSentinel()
-                activeHardwarePresses[event.keyCode] = code to mods
+                hardwareKeys.press(event.keyCode, code, mods)
                 onKeyEventCallback?.invoke(code, true, isRepeat, mods)
                 return true
             }
@@ -204,8 +199,8 @@ open class DirectRemoteImeEditText(context: Context) : EditText(context) {
         // Chinese IMEs hold uncommitted Pinyin inside their own candidate bar without a composing
         // span on EditText, so they must receive Space, Backspace, Enter, Esc, Arrows, and 1..9 first.
         // Only release keys here whose ACTION_DOWN was already declined by the IME and tracked.
-        if (shouldReleaseTrackedKeyPreIme(event.action, activeHardwarePresses.containsKey(event.keyCode))) {
-            val tracked = activeHardwarePresses.remove(event.keyCode)
+        if (shouldReleaseTrackedKeyPreIme(event.action, hardwareKeys.contains(event.keyCode))) {
+            val tracked = hardwareKeys.remove(event.keyCode)
             if (tracked != null) {
                 val (macCode, downMods) = tracked
                 onKeyEventCallback?.invoke(macCode, false, false, if (downMods != 0) downMods else null)
