@@ -17,6 +17,13 @@ class HiLinkaRemoteGestures(
     private var accumX = 0f
     private var accumY = 0f
 
+    /** 双指张合判为缩放，同向移动判为滚轮；与当前缩放倍数无关。调用方锁定判定到本次手势结束。 */
+    fun twoFingerKind(spanDelta: Float, dx: Float, dy: Float, threshold: Float): String = when {
+        kotlin.math.abs(spanDelta) > threshold -> "zoom"
+        hypot(dx.toDouble(), dy.toDouble()) > threshold -> "scroll"
+        else -> ""
+    }
+
     /** 判断本次按下是否构成双击的第二次轻点;不改变记录,记录统一由 recordTapUp 完成。 */
     fun isSecondTap(nowMs: Long, x: Float, y: Float): Boolean {
         if (lastTapUpAt < 0) return false

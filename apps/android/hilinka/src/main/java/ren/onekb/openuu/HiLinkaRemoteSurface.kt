@@ -34,7 +34,16 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     /** 当前轻点序列的点击计数,第二次快速轻点为 2。 */
     private var clickCount=1
     /** 双指滚动进行中;期间单指不再驱动拖拽。 */
-    private var scrolling=false
+    private val transform=RemoteViewportTransform()
+    private var multiTouch=false
+    private var touchStartedOnVideo=false
+    private var twoFingerMode=""
+    private var startSpan=0f
+    private var lastSpan=0f
+    private var startFocusX=0f
+    private var startFocusY=0f
+    private var focusX=0f
+    private var focusY=0f
     private val longPress=Runnable {if(relative&&touching&&!moved&&!released){pressed=true;sendPointer(1)}}
     private val touchSlop=android.view.ViewConfiguration.get(activity).scaledTouchSlop
     private var aspect=1f
@@ -49,46 +58,54 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         pointer.reportedSize(stats.width,stats.height)
         hasFrame=true
         aspect=stats.actualWidth.coerceAtLeast(1).toFloat()/stats.actualHeight.coerceAtLeast(1)
-        if(keyboardPan)applyPan()else fit()
+        updateViewport()
     }},onRequestKeyframe={OpenUUNativeBridge.nativeRequestKeyframe(handle,windowId)})
     init {
         texture.surfaceTextureListener=this
         container.addView(texture)
         container.addView(cursor)
-        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->releasePointer();if(keyboardPan)applyPan()else fit()}
-        texture.setOnTouchListener {view,event->
+        container.addOnLayoutChangeListener {_,_,_,_,_,_,_,_,_->releasePointer();updateViewport()}
+        // 整个画布接收手势，指针模式包含竖屏黑边；直接触控仍以纹理的实际矩形反变换。
+        container.setOnTouchListener {_,event->
             if(released||!hasFrame)return@setOnTouchListener false
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN->{
-                    touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false;touching=true
+                    touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false;touching=true;multiTouch=false;touchStartedOnVideo=insideVideo(event.x,event.y)
                     clickCount=if(gestures.isSecondTap(event.eventTime,event.x,event.y))2 else 1
                     if(relative)texture.postDelayed(longPress,android.view.ViewConfiguration.getLongPressTimeout().toLong())
-                    if(!relative){pointer.move(event.x,event.y,view.width,view.height);pressed=true;sendPointer(1)}
+                    if(!relative&&touchStartedOnVideo){moveAbsolute(event.x,event.y);pressed=true;sendPointer(1)}
                 }
                 MotionEvent.ACTION_POINTER_DOWN->{
-                    releasePointer();moved=true
-                    if(event.pointerCount==2){scrolling=true;gestures.scrollBegin((event.getX(0)+event.getX(1))/2f,(event.getY(0)+event.getY(1))/2f)}else scrolling=false
+                    releasePointer();moved=true;multiTouch=true
+                    if(event.pointerCount==2){
+                        twoFingerMode=""
+                        focusX=(event.getX(0)+event.getX(1))/2f;focusY=(event.getY(0)+event.getY(1))/2f
+                        startFocusX=focusX;startFocusY=focusY
+                        startSpan=span(event);lastSpan=startSpan
+                        gestures.scrollBegin(focusX,focusY)
+                    }else twoFingerMode="ignore"
                 }
                 MotionEvent.ACTION_MOVE->{
                     if(event.pointerCount>=2){
-                        if(scrolling&&event.pointerCount==2)sendTwoFingerScroll(event,view)
-                        else {releasePointer();scrolling=false}
+                        if(event.pointerCount==2)twoFingerMove(event)
+                        else {releasePointer();twoFingerMode="ignore"}
                         return@setOnTouchListener true
                     }
+                    if(multiTouch||(!relative&&!touchStartedOnVideo))return@setOnTouchListener true
                     if(kotlin.math.abs(event.x-downX)>touchSlop||kotlin.math.abs(event.y-downY)>touchSlop)moved=true
-                    if(relative)pointer.moveRelative(event.x-touchX,event.y-touchY,view.width,view.height) else pointer.move(event.x,event.y,view.width,view.height)
+                    if(relative)pointer.moveRelative(event.x-touchX,event.y-touchY,texture.width,texture.height) else moveAbsolute(event.x,event.y)
                     touchX=event.x;touchY=event.y
                     // 指针模式的纯移动使用显式远端指针移动事件(5):被控端无条件跟随,不受被动悬停抑制。
                     sendPointer(if(pressed)3 else if(relative)5 else 0)
                 }
                 MotionEvent.ACTION_UP->{
-                    val quickTap=!moved&&event.eventTime-downAt<500
+                    val quickTap=!multiTouch&&!moved&&event.eventTime-downAt<500
                     if(quickTap)gestures.recordTapUp(event.eventTime,event.x,event.y)
                     if(relative&&!pressed&&quickTap)pointerAction("left_click",clickCount)
                     releasePointer()
                 }
-                MotionEvent.ACTION_POINTER_UP->{scrolling=false;moved=true}
-                MotionEvent.ACTION_CANCEL->{scrolling=false;releasePointer()}
+                MotionEvent.ACTION_POINTER_UP->{moved=true}
+                MotionEvent.ACTION_CANCEL->{releasePointer()}
                 else->return@setOnTouchListener true
             }
             cursor.invalidate();true
@@ -104,13 +121,27 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     fun releasePointer(){texture.removeCallbacks(longPress);touching=false;moved=true;if(pressed){pressed=false;sendPointer(2)}}
     /** 统一使用当前逻辑坐标发送事件。 */
     private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,clickCount,0)}
-    /** 双指滚动:以 centroid 位移驱动滚轮,不足一格的余量由状态机保留累计。 */
-    private fun sendTwoFingerScroll(event:MotionEvent,view:android.view.View){
-        val x=(event.getX(0)+event.getX(1))/2f
-        val y=(event.getY(0)+event.getY(1))/2f
-        pointer.move(x,y,view.width,view.height)
-        val (dx,dy)=gestures.scrollAccumulate(x,y)
-        if(dx!=0f||dy!=0f)OpenUUNativeBridge.nativeSendScrollEvent(handle,windowId,pointer.remoteX,pointer.remoteY,dx,dy,true,0)
+    private fun insideVideo(x:Float,y:Float)=x>=texture.x&&x<=texture.x+texture.width&&y>=texture.y&&y<=texture.y+texture.height
+    private fun moveAbsolute(x:Float,y:Float)=pointer.move(x-texture.x,y-texture.y,texture.width,texture.height)
+    private fun span(e:MotionEvent)=kotlin.math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1))
+
+    /** 双指先区分捏合与同向移动，再锁定本次手势；结束后不把剩余单指误当点击或拖拽。 */
+    private fun twoFingerMove(event:MotionEvent){
+        val x=(event.getX(0)+event.getX(1))/2f;val y=(event.getY(0)+event.getY(1))/2f
+        val distance=span(event)
+        if(twoFingerMode.isEmpty()){
+            twoFingerMode=gestures.twoFingerKind(distance-startSpan,x-startFocusX,y-startFocusY,touchSlop*2f)
+        }
+        when(twoFingerMode){
+            "zoom"->{if(lastSpan>0)transform.scaleAt(distance/lastSpan,focusX,focusY);applyTransform()}
+            "scroll"->{
+                // 指针模式滚轮保持当前鼠标位置，不能因触点位于黑边而跳动。
+                if(!relative)moveAbsolute(x,y)
+                val (dx,dy)=gestures.scrollAccumulate(x,y)
+                if(dx!=0f||dy!=0f)OpenUUNativeBridge.nativeSendScrollEvent(handle,windowId,pointer.remoteX,pointer.remoteY,dx,dy,true,0)
+            }
+        }
+        if(twoFingerMode.isNotEmpty()){focusX=x;focusY=y;lastSpan=distance}
     }
     /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */
     fun configure(settings:JSONObject){releasePointer();relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
@@ -118,40 +149,30 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     fun cursorPos(x:Float,y:Float){
         if(!y.isFinite())return
         cursorYNorm=y.coerceIn(0f,1f)
-        if(keyboardPan)applyPan()
+        if(keyboardPan){transform.followCursor(cursorYNorm);applyTransform()}
     }
 
     /** 键盘开合切换平移模式;关闭时恢复整屏适配布局。 */
     fun setKeyboardPan(enabled:Boolean){
         if(keyboardPan==enabled)return
         keyboardPan=enabled
-        if(enabled)applyPan()else{texture.translationY=0f;fit()}
+        updateViewport()
     }
 
-    /** 平移模式:纹理按视口宽度等比放大,纵向随远程光标平移并夹紧在可视范围内。 */
-    private fun applyPan(){
-        if(container.width<=0||container.height<=0||aspect<=0f)return
-        val width=container.width
-        val height=(width/aspect).toInt().coerceAtLeast(1)
-        if(texture.layoutParams?.width!=width||texture.layoutParams?.height!=height){
-            texture.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
-            cursor.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+    /** 纹理与光标使用同一个矩形，触摸反变换读取实际布局，消除缩放、黑边与键盘偏移误差。 */
+    private fun updateViewport(){
+        transform.layout(container.width,container.height,aspect,keyboardPan,cursorYNorm)
+        applyTransform()
+    }
+    private fun applyTransform(){
+        val width=transform.width.toInt().coerceAtLeast(1);val height=transform.height.toInt().coerceAtLeast(1)
+        val left=transform.left.toInt();val top=transform.top.toInt()
+        val current=texture.layoutParams as? FrameLayout.LayoutParams
+        if(current==null||current.width!=width||current.height!=height||current.leftMargin!=left||current.topMargin!=top){
+            fun params()=FrameLayout.LayoutParams(width,height).apply{leftMargin=left;topMargin=top}
+            texture.layoutParams=params();cursor.layoutParams=params()
         }
-        val offset=RemoteViewportPan.offsetY(height.toFloat(),container.height.toFloat(),cursorYNorm)
-        texture.translationY=offset
-        cursor.translationY=offset
         cursor.invalidate()
-    }
-
-    /** 纹理和光标共享相同的有效视频区域，黑边不参与输入坐标计算。 */
-    private fun fit() {
-        if(container.width<=0||container.height<=0)return
-        val width=minOf(container.width,(container.height*aspect).toInt()).coerceAtLeast(1)
-        val height=(width/aspect).toInt().coerceAtLeast(1)
-        if(texture.layoutParams?.width!=width||texture.layoutParams?.height!=height) {
-            texture.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.CENTER)
-            cursor.layoutParams=FrameLayout.LayoutParams(width,height,android.view.Gravity.CENTER)
-        }
     }
     /** 将主线程收到的远端光标形状应用到当前覆盖层。 */
     fun cursorKind(kind:String){cursor.setKind(kind)}
@@ -187,7 +208,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         }
     }
     fun video(codec:Int,flags:Int,timestamp:Long,width:Int,height:Int,data:ByteArray){decoder.submitFrame(codec,flags,timestamp,width,height,data)}
-    fun release(){if(released)return;releasePointer();released=true;viewport?.removeOnLayoutChangeListener(viewportChanged);viewport=null;lastRect=null;texture.setOnTouchListener(null);texture.setOnHoverListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
+    fun release(){if(released)return;releasePointer();released=true;viewport?.removeOnLayoutChangeListener(viewportChanged);viewport=null;lastRect=null;container.setOnTouchListener(null);texture.setOnHoverListener(null);decoder.release();output?.release();output=null;(container.parent as? android.view.ViewGroup)?.removeView(container)}
     override fun onSurfaceTextureAvailable(value:SurfaceTexture,width:Int,height:Int){output=Surface(value);decoder.attachSurface(output!!)}
     override fun onSurfaceTextureSizeChanged(value:SurfaceTexture,width:Int,height:Int){}
     override fun onSurfaceTextureUpdated(value:SurfaceTexture){}

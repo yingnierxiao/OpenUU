@@ -7,6 +7,16 @@ import org.junit.Test
 
 /** 双击判定与双指滚动累积的边界回归;与 HiLinkaRemoteSurface 的手势接线共用同一纯状态机。 */
 class HiLinkaRemoteGesturesTest {
+    /** 双指拖动永远保留滚轮语义，张合优先缩放，阈值内的抖动不能生成动作。 */
+    @Test fun pinchAndWheelAreSeparatedBeforeSendingInput() {
+        val gestures=HiLinkaRemoteGestures()
+        assertEquals("",gestures.twoFingerKind(3f,4f,5f,16f))
+        assertEquals("scroll",gestures.twoFingerKind(2f,0f,50f,16f))
+        assertEquals("scroll",gestures.twoFingerKind(2f,-60f,0f,16f))
+        assertEquals("zoom",gestures.twoFingerKind(30f,50f,50f,16f))
+        assertEquals("zoom",gestures.twoFingerKind(-30f,0f,0f,16f))
+    }
+
     @Test fun doubleTapRequiresProximityAndTimeout() {
         val gestures = HiLinkaRemoteGestures()
         // 没有任何轻点时不构成双击
