@@ -238,12 +238,14 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         }
     }
 
+    internal HiLinkaNative.HiLinkaDisplay? SelectedDisplay { get; set; }
     public (int ScreenW, int ScreenH) StartDesktopCapture(uint windowId, int fps)
     {
         Stop();
         int screenW = Math.Max(640, Win32Interop.GetSystemMetrics(Win32Interop.SM_CXSCREEN));
         int screenH = Math.Max(480, Win32Interop.GetSystemMetrics(Win32Interop.SM_CYSCREEN));
-        double dpiScale = Win32Interop.GetDpiScale(IntPtr.Zero);
+        if (SelectedDisplay is {} selected) { screenW = selected.Width; screenH = selected.Height; }
+        double dpiScale = SelectedDisplay?.Scale ?? Win32Interop.GetDpiScale(IntPtr.Zero);
         if (dpiScale <= 0.1) dpiScale = 1.0;
 
         lock (_sync)
@@ -545,10 +547,13 @@ public sealed unsafe class ScreenCaptureEngine : IDisposable
         {
             if (_isFullDesktop)
             {
-                dxgiCap = OpenUUNativeMethods.openuu_dxgi_capturer_create(out int scrW, out int scrH);
+                int scrW, scrH;
+                dxgiCap = SelectedDisplay is {} selected
+                    ? OpenUUNativeMethods.openuu_dxgi_capturer_create_for_monitor(selected.Handle, out scrW, out scrH)
+                    : OpenUUNativeMethods.openuu_dxgi_capturer_create(out scrW, out scrH);
                 if (scrW > 0 && scrH > 0)
                 {
-                    double dpi = Win32Interop.GetDpiScale(IntPtr.Zero);
+                    double dpi = SelectedDisplay?.Scale ?? Win32Interop.GetDpiScale(IntPtr.Zero);
                     if (dpi <= 0.1) dpi = 1.0;
                     lock (_sync)
                     {

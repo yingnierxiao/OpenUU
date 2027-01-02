@@ -42,5 +42,7 @@ final class HiLinkaHostMute {
         }
         originals.removeAll(); active = false
     }
+    /// 用户明确选择保持当前静音时只释放本会话恢复记录，不伪装已经恢复。
+    func keepCurrent() { originals.removeAll(); active = false }
     deinit { restore() }
 }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -13,6 +14,13 @@ internal sealed class HiLinkaHostDesktopControl : IDisposable
     private readonly HiLinkaUnlockBroker _broker = new();
     private readonly (string Sid, string Name) _user = HiLinkaWindowsSession.User();
     private readonly Action<string> _send;
+    internal Action<bool>? SetFiles { get; set; }
+    private bool _filesEnabled;
+    internal Action<string>? SelectDisplay { get; set; }
+    private string _selectedDisplay = "";
+    /// <summary>静音复用现有采集音频偏好与 WASAPI 会话恢复，不维护第二套端点状态。</summary>
+    internal Action<bool>? SetMuteHost { get; set; }
+    private bool _muted;
     private bool _active, _lockOnExit;
     private bool? _lastLocked;
     private string _unlockState = "idle", _message = "", _lastJson = "";
@@ -63,6 +71,21 @@ internal sealed class HiLinkaHostDesktopControl : IDisposable
                     { _message = "锁屏状态或解锁授权已变化，请重新验证"; Publish(request, false); return; }
                     _broker.Submit(_user.Sid, _user.Name, password); _unlockState = "submitted"; _message = "已提交解锁，正在等待系统确认";
                     Publish(request, true); return;
+                case "mute":
+                    if(SetMuteHost==null)throw new InvalidOperationException("被控端音频组件不可用。");
+                    bool mute=input.TryGetProperty("enabled",out var setting)&&setting.ValueKind==JsonValueKind.True;
+                    SetMuteHost(mute);_muted=mute;_message=mute?"被控端已静音，会话结束自动恢复":"被控端已恢复声音";break;
+                case "restore_sound":
+                    _message="OpenUU 会在会话结束时自动恢复被控端声音设置";Publish(request,true);return;
+                case "file_access":
+                    bool files=input.TryGetProperty("enabled",out var enabled)&&enabled.ValueKind==JsonValueKind.True;
+                    if(SetFiles==null)throw new InvalidOperationException("文件传输不可用。");
+                    if(files&&HiLinkaWindowsSession.Locked()!=false)throw new InvalidOperationException("请先解锁远端电脑。");
+                    SetFiles(files);_filesEnabled=files;break;
+                case "select_display": SelectDisplay?.Invoke(Text(input,"display_id")); _selectedDisplay=Text(input,"display_id"); break;
+                case "restart": case "shutdown":
+                    if (HiLinkaWindowsSession.User().Sid != _user.Sid) throw new InvalidOperationException("交互用户已变化。");
+                    HiLinkaSystemOperations.Execute(action); _message = "已提交系统操作"; break;
                 case "lock": Win32Interop.LockWorkStation(); _challenge.Clear(); break;
                 case "lock_on_exit": _lockOnExit = input.TryGetProperty("enabled", out var value) && value.ValueKind == JsonValueKind.True; break;
                 case "end": Finish(); return;
@@ -70,6 +93,7 @@ internal sealed class HiLinkaHostDesktopControl : IDisposable
             }
             Publish(request, true);
         }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or IOException) { _message = "系统操作未完成，请检查交互会话或权限"; Publish("",false); }
         catch (JsonException) { /* 无效状态不改变现有授权，也不回显请求内容。 */ }
     }
 
@@ -85,7 +109,7 @@ internal sealed class HiLinkaHostDesktopControl : IDisposable
         bool? locked = HiLinkaWindowsSession.Locked();
         var state = new Dictionary<string, object?> { ["locked"] = locked, ["user"] = _user.Sid, ["unlock_supported"] = Supported(),
             ["challenge"] = _challenge.Value, ["unlock_state"] = _unlockState, ["message"] = _message, ["capture_error"] = "",
-            ["lock_supported"] = true, ["lock_on_exit"] = _lockOnExit, ["clipboard_supported"] = false, ["privacy_supported"] = false, ["mute_supported"] = false };
+            ["files_supported"] = SetFiles != null, ["files_enabled"] = _filesEnabled, ["displays"] = HiLinkaDisplays.Snapshot(), ["display_supported"] = SelectDisplay != null, ["selected_display"] = _selectedDisplay, ["system_supported"] = true, ["lock_supported"] = true, ["lock_on_exit"] = _lockOnExit, ["clipboard_supported"] = false, ["privacy_supported"] = false, ["mute_supported"] = SetMuteHost != null, ["mute"] = _muted, ["restore_sound_supported"] = false, ["restore_sound"] = true };
         if (locked == null) state.Remove("locked");
         if (request.Length > 0) { state["request_id"] = request; state["ok"] = ok; }
         string json = JsonSerializer.Serialize(state);
@@ -95,8 +119,10 @@ internal sealed class HiLinkaHostDesktopControl : IDisposable
     /// <summary>断开、撤权及账户切换时立即清零；仅显式启用退出锁屏才执行锁屏。</summary>
     internal void Finish()
     {
+        _muted=false;
         bool shouldLock = _active && _lockOnExit; _active = false; _lockOnExit = false;
-        _challenge.Clear(); _broker.Clear(); _unlockState = "idle"; _message = ""; _lastJson = "";
+        if (_filesEnabled) { SetFiles?.Invoke(false); _filesEnabled=false; }
+        _challenge.Clear(); _broker.Clear(); _unlockState = "idle"; _message = ""; _lastJson = ""; _selectedDisplay="";
         if (shouldLock) Win32Interop.LockWorkStation();
     }
 

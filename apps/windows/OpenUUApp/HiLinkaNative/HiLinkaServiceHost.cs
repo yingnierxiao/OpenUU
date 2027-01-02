@@ -32,6 +32,13 @@ internal sealed class HiLinkaServiceHost : IDisposable
         HiLinkaRemoteContext.InitializeEmbedded(directory, name);
         _bridge = new OpenUUBridge(name, directory);
         _desktop = new HiLinkaHostDesktopControl(_bridge.SendDesktopState);
+        string fileRoot=HiLinkaFileRoot.Create(HiLinkaWindowsSession.User().Sid);
+        if(!_bridge.SetHiLinkaFiles(false,fileRoot))throw new InvalidOperationException("无法重置文件策略。");
+        _desktop.SetFiles=enabled=> {
+            if(!_bridge.SetHiLinkaFiles(enabled,fileRoot))throw new InvalidOperationException("文件策略未生效。");
+        };
+        _desktop.SetMuteHost=mute=>_capture.SetAudioPreferences(true,mute);
+        _desktop.SelectDisplay = id => { _capture.SelectDisplay(id); _input.SelectedDisplay = _capture.SelectedDisplay; };
         _capture.UiDispatcher = _ui;
         _capture.OnEncodedFrame = (codec, flags, id, pts, width, height, data) => _bridge.SendVideoFrame(codec, flags, id, pts, width, height, data);
         _capture.OnEncodedAudio = (codec, flags, channels, rate, pts, data) => _bridge.SendAudioFrame(codec, flags, channels, rate, pts, data);
@@ -43,7 +50,7 @@ internal sealed class HiLinkaServiceHost : IDisposable
         _input.OnRequestSas = () => { using var signal = EventWaitHandle.OpenExisting(OpenUU.Service.OpenUUServiceConstants.TriggerSasEventName); signal.Set(); };
         _bridge.OnStatus = message => _ui.BeginInvoke(() =>
         {
-            if (message.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase)) { _desktop.Begin(); _capture.RequestAllKeyframes(); _cursorTimer.Start(); }
+            if (message.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase)) { _capture.ResetDisplaySelection(); _input.SelectedDisplay=null; _desktop.Begin(); _capture.RequestAllKeyframes(); _cursorTimer.Start(); }
             else if (message.Contains("disconnected", StringComparison.OrdinalIgnoreCase)) { _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); _cursorTimer.Stop(); }
         });
         _bridge.OnControlEvent = message => _ui.BeginInvoke(() => Receive(message));
@@ -119,10 +126,11 @@ internal sealed class HiLinkaServiceHost : IDisposable
     {
         if (!Win32Interop.GetCursorPos(out var point)) return;
         // 与 InputInjector 一致,用虚拟屏幕度量归一化,避免依赖 WinForms 类型。
-        var vx = Win32Interop.GetSystemMetrics(Win32Interop.SM_XVIRTUALSCREEN);
-        var vy = Win32Interop.GetSystemMetrics(Win32Interop.SM_YVIRTUALSCREEN);
-        var vw = Win32Interop.GetSystemMetrics(Win32Interop.SM_CXVIRTUALSCREEN);
-        var vh = Win32Interop.GetSystemMetrics(Win32Interop.SM_CYVIRTUALSCREEN);
+        var selected = _capture.SelectedDisplay;
+        var vx = selected?.X ?? Win32Interop.GetSystemMetrics(Win32Interop.SM_XVIRTUALSCREEN);
+        var vy = selected?.Y ?? Win32Interop.GetSystemMetrics(Win32Interop.SM_YVIRTUALSCREEN);
+        var vw = selected?.Width ?? Win32Interop.GetSystemMetrics(Win32Interop.SM_CXVIRTUALSCREEN);
+        var vh = selected?.Height ?? Win32Interop.GetSystemMetrics(Win32Interop.SM_CYVIRTUALSCREEN);
         if (vw <= 0 || vh <= 0) return;
         var x = (point.X - vx) / (float)vw;
         var y = (point.Y - vy) / (float)vh;

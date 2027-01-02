@@ -133,6 +133,7 @@ OPENUU_MEDIA_API int32_t openuu_capture_hwnd_bgra(
 );
 
 /// Create a DXGI Desktop Duplication capturer (with automatic GDI BitBlt fallback) for the primary monitor.
+OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create_for_monitor(void *monitor, int32_t *out_screen_w, int32_t *out_screen_h);
 OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create(int32_t *out_screen_w, int32_t *out_screen_h);
 
 OPENUU_MEDIA_API void openuu_dxgi_capturer_destroy(OpenUUDxgiCapturer *cap);

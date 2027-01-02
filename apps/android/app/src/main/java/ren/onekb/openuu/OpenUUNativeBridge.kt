@@ -185,6 +185,10 @@ object OpenUUNativeBridge {
 
     /** 原生桌面命令使用独立受限通道，不记录载荷。 */
     @JvmStatic external fun nativeSendDesktopCommand(handle: Long, json: String): Int
+    @JvmStatic external fun nativeFsRequest(handle: Long, json: String): Int
+    @JvmStatic external fun nativeFsUpload(handle: Long, id: String, local: String, remote: String): Int
+    @JvmStatic external fun nativeFsDownload(handle: Long, request: Long, id: String, remote: String, local: String): Int
+    @JvmStatic external fun nativeFsCancel(handle: Long, id: String): Int
     @JvmStatic external fun nativeSendAudioControl(handle: Long, enabled: Boolean, muteHost: Boolean): Int
 
     @JvmStatic

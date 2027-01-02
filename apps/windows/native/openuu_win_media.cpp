@@ -715,6 +715,8 @@ struct OpenUUWinDecoder {
 };
 
 struct OpenUUDxgiCapturer {
+    HMONITOR requestedMonitor = nullptr;
+    int32_t originX = 0, originY = 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIOutputDuplication> duplication;
@@ -854,6 +856,13 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
     reset_dxgi_state(cap);
     cap->lastReinitAttemptTick = GetTickCount64();
     query_physical_screen_size(&cap->screenW, &cap->screenH);
+    if (cap->requestedMonitor) {
+        MONITORINFO info = {}; info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(cap->requestedMonitor, &info)) return false;
+        cap->originX = info.rcMonitor.left; cap->originY = info.rcMonitor.top;
+        cap->screenW = info.rcMonitor.right - info.rcMonitor.left;
+        cap->screenH = info.rcMonitor.bottom - info.rcMonitor.top;
+    }
 
     // On Optimus / hybrid-GPU laptops (e.g. Intel iGPU + NVIDIA dGPU), D3D11CreateDevice(nullptr, ...)
     // may pick the discrete GPU which has zero display outputs attached or returns DXGI_ERROR_UNSUPPORTED
@@ -877,7 +886,7 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
                 }
                 DXGI_OUTPUT_DESC oDesc = {};
                 if (SUCCEEDED(candOutput->GetDesc(&oDesc)) && oDesc.AttachedToDesktop) {
-                    if (oDesc.DesktopCoordinates.left == 0 && oDesc.DesktopCoordinates.top == 0) {
+                    if (cap->requestedMonitor ? oDesc.Monitor == cap->requestedMonitor : (oDesc.DesktopCoordinates.left == 0 && oDesc.DesktopCoordinates.top == 0)) {
                         chosenAdapter = candAdapter;
                         chosenOutput = candOutput;
                         break;
@@ -890,12 +899,13 @@ bool init_dxgi_duplication(OpenUUDxgiCapturer *cap) {
             }
             if (chosenOutput) break;
         }
-        if (!chosenOutput && fallbackOutput) {
+        if (!cap->requestedMonitor && !chosenOutput && fallbackOutput) {
             chosenAdapter = fallbackAdapter;
             chosenOutput = fallbackOutput;
         }
     }
 
+    if (cap->requestedMonitor && !chosenOutput) return false;
     if (chosenOutput && is_output_hdr_or_wcg(chosenOutput.Get())) {
         // Avoid creating a D3D11 device on HDR/WCG displays; use consistent SDR tone-mapped GDI capture
         // and re-check periodically in case the user disables HDR/ACM later.
@@ -2701,6 +2711,24 @@ OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create(int32_t *out_sc
     return cap;
 }
 
+// Select a specific monitor; never fall back to another display when it is absent.
+OPENUU_MEDIA_API OpenUUDxgiCapturer *openuu_dxgi_capturer_create_for_monitor(void *monitor, int32_t *out_w, int32_t *out_h) {
+    OpenUUDxgiCapturer *cap = new OpenUUDxgiCapturer();
+    cap->requestedMonitor = reinterpret_cast<HMONITOR>(monitor);
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!cap->requestedMonitor || !GetMonitorInfoW(cap->requestedMonitor, &info)) {
+        delete cap;
+        return nullptr;
+    }
+    sync_current_thread_to_input_desktop_impl(nullptr);
+    cap->lastDesktopCheckTick = GetTickCount64();
+    init_dxgi_duplication(cap);
+    if (out_w != nullptr) *out_w = cap->screenW;
+    if (out_h != nullptr) *out_h = cap->screenH;
+    return cap;
+}
+
 OPENUU_MEDIA_API void openuu_dxgi_capturer_destroy(OpenUUDxgiCapturer *cap) {
     delete cap;
 }
@@ -2872,8 +2900,13 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
     // Reliable GDI fallback on the synced input desktop (also renders LogonUI / UAC cleanly as SYSTEM).
     HDC screenDC = GetDC(nullptr);
     if (!screenDC) return -2;
-    int32_t scrW = 0, scrH = 0;
-    query_physical_screen_size(&scrW, &scrH);
+    int32_t scrW = cap->screenW, scrH = cap->screenH;
+    if (cap->requestedMonitor) {
+        MONITORINFO info = {}; info.cbSize = sizeof(info);
+        if (!GetMonitorInfoW(cap->requestedMonitor, &info)) { ReleaseDC(nullptr, screenDC); return -2; }
+        cap->originX = info.rcMonitor.left; cap->originY = info.rcMonitor.top;
+        scrW = info.rcMonitor.right - info.rcMonitor.left; scrH = info.rcMonitor.bottom - info.rcMonitor.top;
+    } else query_physical_screen_size(&scrW, &scrH);
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -2889,7 +2922,7 @@ OPENUU_MEDIA_API int32_t openuu_dxgi_capturer_grab_bgra(
     int32_t rc = -3;
     if (dib && dibBits) {
         HGDIOBJ old = SelectObject(memDC, dib);
-        BOOL bltOk = BitBlt(memDC, 0, 0, scrW, scrH, screenDC, 0, 0, SRCCOPY | CAPTUREBLT);
+        BOOL bltOk = BitBlt(memDC, 0, 0, scrW, scrH, screenDC, cap->originX, cap->originY, SRCCOPY | CAPTUREBLT);
         if (!bltOk) {
             DWORD bltErr = GetLastError();
             rc = (bltErr == ERROR_ACCESS_DENIED) ? -10 : -4;

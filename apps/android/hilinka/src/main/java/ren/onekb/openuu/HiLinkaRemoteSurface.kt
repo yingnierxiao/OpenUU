@@ -16,6 +16,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     private val pointer=HiLinkaRemotePointer()
     private val cursor=HiLinkaRemoteCursor(activity,pointer)
     private var relative=false
+    private var viewOnly=false
     private var cursorVisible=true
     /** 键盘遮挡平移模式:Rune 上报的可视矩形已避开键盘,纹理按宽度放大并随远程光标平移。 */
     private var keyboardPan=false
@@ -72,7 +73,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
                 MotionEvent.ACTION_DOWN->{
                     touchX=event.x;touchY=event.y;downX=touchX;downY=touchY;downAt=event.eventTime;moved=false;touching=true;multiTouch=false;touchStartedOnVideo=insideVideo(event.x,event.y)
                     clickCount=if(gestures.isSecondTap(event.eventTime,event.x,event.y))2 else 1
-                    if(relative)texture.postDelayed(longPress,android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    if(relative&&!viewOnly)texture.postDelayed(longPress,android.view.ViewConfiguration.getLongPressTimeout().toLong())
                     if(!relative&&touchStartedOnVideo){moveAbsolute(event.x,event.y);pressed=true;sendPointer(1)}
                 }
                 MotionEvent.ACTION_POINTER_DOWN->{
@@ -101,7 +102,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
                 MotionEvent.ACTION_UP->{
                     val quickTap=!multiTouch&&!moved&&event.eventTime-downAt<500
                     if(quickTap)gestures.recordTapUp(event.eventTime,event.x,event.y)
-                    if(relative&&!pressed&&quickTap)pointerAction("left_click",clickCount)
+                    if(relative&&!viewOnly&&!pressed&&quickTap)pointerAction("left_click",clickCount)
                     releasePointer()
                 }
                 MotionEvent.ACTION_POINTER_UP->{moved=true}
@@ -113,14 +114,14 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         texture.setOnHoverListener {view,event->
             if(event.actionMasked!=MotionEvent.ACTION_HOVER_MOVE||!pointer.move(event.x,event.y,view.width,view.height))return@setOnHoverListener false
             cursor.invalidate()
-            OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,0,0,1,0)
+            if(!viewOnly)OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,0,0,1,0)
             true
         }
     }
     /** 切换模式或窗口失去焦点时先释放鼠标，避免远端一直处于拖拽状态。 */
     fun releasePointer(){texture.removeCallbacks(longPress);touching=false;moved=true;if(pressed){pressed=false;sendPointer(2)}}
     /** 统一使用当前逻辑坐标发送事件。 */
-    private fun sendPointer(kind:Int){OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,clickCount,0)}
+    private fun sendPointer(kind:Int){if(viewOnly)return;OpenUUNativeBridge.nativeSendMouseEvent(handle,windowId,pointer.remoteX,pointer.remoteY,kind,0,clickCount,0)}
     private fun insideVideo(x:Float,y:Float)=x>=texture.x&&x<=texture.x+texture.width&&y>=texture.y&&y<=texture.y+texture.height
     private fun moveAbsolute(x:Float,y:Float)=pointer.move(x-texture.x,y-texture.y,texture.width,texture.height)
     private fun span(e:MotionEvent)=kotlin.math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1))
@@ -135,6 +136,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         when(twoFingerMode){
             "zoom"->{if(lastSpan>0)transform.scaleAt(distance/lastSpan,focusX,focusY);applyTransform()}
             "scroll"->{
+                if(viewOnly)return
                 // 指针模式滚轮保持当前鼠标位置，不能因触点位于黑边而跳动。
                 if(!relative)moveAbsolute(x,y)
                 val (dx,dy)=gestures.scrollAccumulate(x,y)
@@ -144,7 +146,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
         if(twoFingerMode.isNotEmpty()){focusX=x;focusY=y;lastSpan=distance}
     }
     /** 原生设置只接受已校验模式，光标开关不改变输入坐标。 */
-    fun configure(settings:JSONObject){releasePointer();relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
+    fun configure(settings:JSONObject){releasePointer();viewOnly=settings.optBoolean("view_only");relative=settings.optString("input_mode")=="pointer";cursorVisible=settings.optBoolean("cursor",true);cursor.visibility=if(cursorVisible)android.view.View.VISIBLE else android.view.View.INVISIBLE}
     /** 被控端光标归一化位置更新;键盘平移模式下让光标附近区域保持可见。 */
     fun cursorPos(x:Float,y:Float){
         if(!y.isFinite())return
@@ -178,6 +180,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     fun cursorKind(kind:String){cursor.setKind(kind)}
     /** 工具栏只提供固定按钮和滚轮操作，始终使用当前原生光标的远端位置。 */
     fun pointerAction(operation:String,clickCount:Int=1) {
+        check(!viewOnly){"仅观看模式不能发送鼠标操作"}
         check(!released&&hasFrame){"请等待远端画面就绪"}
         when(operation) {
             "left_click","right_click"->{
@@ -193,7 +196,7 @@ class HiLinkaRemoteSurface(private val activity:Activity,private val handle:Long
     /** 使用原生内容视口布局，Rune 客户端无需创建 WebView 才能显示画面。 */
     fun layout(rect:JSONObject) {
         check(!released)
-        val values=listOf("x","y","width","height").map{rect.getDouble(it)}
+        val values=if(activity.isInPictureInPictureMode)listOf(0.0,0.0,1.0,1.0)else listOf("x","y","width","height").map{rect.getDouble(it)}
         require(values.all{it.isFinite()&&it in 0.0..1.0}&&values[2]>0&&values[3]>0&&values[0]+values[2]<=1.000001&&values[1]+values[3]<=1.000001)
         val root=activity.findViewById<FrameLayout>(android.R.id.content)
         val view=viewport?:root.also{viewport=it;it.addOnLayoutChangeListener(viewportChanged)}

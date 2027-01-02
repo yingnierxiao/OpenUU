@@ -229,6 +229,13 @@ public sealed unsafe class OpenUUBridge : IDisposable
         }
     }
 
+    /// <summary>只向当前身份和活动会话应用明确的文件根目录，终端权限保持关闭。</summary>
+    internal bool SetHiLinkaFiles(bool enabled,string root) {
+        if (_disposed || _runtime == IntPtr.Zero || string.IsNullOrWhiteSpace(root)) return false;
+        var bytes=ToNullTerminatedUtf8(root);
+        fixed(byte* p=bytes) return OpenUUNativeMethods.openuu_set_remote_tool_policy(_runtime,enabled,false,p)==0;
+    }
+
     public bool SetWanConfig(WanConfigModel config)
     {
         if (_disposed || _runtime == IntPtr.Zero) return false;

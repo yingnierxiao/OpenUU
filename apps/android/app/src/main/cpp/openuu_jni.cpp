@@ -1236,3 +1236,22 @@ Java_ren_onekb_openuu_OpenUUNativeBridge_nativeSendDesktopCommand(JNIEnv *env, j
     env->ReleaseStringUTFChars(json, value);
     return result;
 }
+
+extern "C" JNIEXPORT jint JNICALL Java_ren_onekb_openuu_OpenUUNativeBridge_nativeFsRequest(JNIEnv *env,jclass,jlong handle,jstring json) {
+    auto entry=lookup_entry(static_cast<uint64_t>(handle));if(!entry||!entry->rt)return -1;
+    auto value=jstring_to_utf8(env,json);return openuu_fs_request_json(entry->rt,value.c_str());
+}
+extern "C" JNIEXPORT jint JNICALL Java_ren_onekb_openuu_OpenUUNativeBridge_nativeFsUpload(JNIEnv *env,jclass,jlong handle,jstring id,jstring local,jstring remote) {
+    auto entry=lookup_entry(static_cast<uint64_t>(handle));if(!entry||!entry->rt)return -1;
+    auto i=jstring_to_utf8(env,id),l=jstring_to_utf8(env,local),r=jstring_to_utf8(env,remote);
+    return openuu_fs_upload_file(entry->rt,i.c_str(),l.c_str(),r.c_str(),0);
+}
+extern "C" JNIEXPORT jint JNICALL Java_ren_onekb_openuu_OpenUUNativeBridge_nativeFsDownload(JNIEnv *env,jclass,jlong handle,jlong request,jstring id,jstring remote,jstring local) {
+    auto entry=lookup_entry(static_cast<uint64_t>(handle));if(!entry||!entry->rt)return -1;
+    auto i=jstring_to_utf8(env,id),r=jstring_to_utf8(env,remote),l=jstring_to_utf8(env,local);
+    return openuu_fs_download_file(entry->rt,static_cast<uint64_t>(request),i.c_str(),r.c_str(),l.c_str(),0);
+}
+extern "C" JNIEXPORT jint JNICALL Java_ren_onekb_openuu_OpenUUNativeBridge_nativeFsCancel(JNIEnv *env,jclass,jlong handle,jstring id) {
+    auto entry=lookup_entry(static_cast<uint64_t>(handle));if(!entry||!entry->rt)return -1;
+    auto i=jstring_to_utf8(env,id);return openuu_fs_cancel_transfer(entry->rt,i.c_str());
+}

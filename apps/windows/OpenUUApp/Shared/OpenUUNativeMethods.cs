@@ -51,6 +51,16 @@ internal static unsafe class OpenUUNativeMethods
         nuint dataLen
     );
 
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr openuu_dxgi_capturer_create_for_monitor(nint monitor, out int width, out int height);
+
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_set_remote_tool_policy(IntPtr runtime, [MarshalAs(UnmanagedType.I1)] bool files, [MarshalAs(UnmanagedType.I1)] bool terminal, byte* root);
+
+    [DllImport(MediaDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_output_mute(int value);
+
+
     // ========================================================================
     // 1. openuu_core.dll (Rust Core FFI)
     // ========================================================================

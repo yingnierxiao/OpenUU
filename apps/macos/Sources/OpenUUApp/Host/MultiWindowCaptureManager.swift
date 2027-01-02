@@ -68,6 +68,7 @@ final class MultiWindowCaptureManager {
     }
     private var mobileActiveWindowID: UInt32? = nil
     private var isSharingFullDesktop = false
+    private var preferredDesktopDisplayID: CGDirectDisplayID?
     private var isStartingFullDesktop = false
     private var lastFullDesktopStartedAt: CFAbsoluteTime = 0
     private var fullDesktopSize = CGSize(width: 1920, height: 1080)
@@ -376,6 +377,14 @@ final class MultiWindowCaptureManager {
         }
     }
 
+    /// 显式选择后不可退回其他屏幕；显示器已移除时向控制端报告错误。
+    func selectDesktopDisplay(_ id: CGDirectDisplayID) async throws {
+        guard !retired, !isStartingFullDesktop, CGDisplayIsActive(id) != 0 else { throw NSError(domain:"HiLinkaDisplay",code:1) }
+        preferredDesktopDisplayID=id
+        await startFullDesktopSharing()
+        guard !retired, engines[Self.fullDesktopWindowID] != nil else { throw NSError(domain:"HiLinkaDisplay",code:2) }
+    }
+
     private func startFullDesktopSharing() async {
         guard !retired, !isStartingFullDesktop else { return }
         isStartingFullDesktop = true
@@ -394,8 +403,8 @@ final class MultiWindowCaptureManager {
             }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                let mainID = CGMainDisplayID()
-                guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+                let requestedID = preferredDesktopDisplayID ?? CGMainDisplayID()
+                guard let display = content.displays.first(where: { $0.displayID == requestedID }) ?? (preferredDesktopDisplayID == nil ? content.displays.first : nil) else {
                     lastError = L10n.t("log.host_no_main_display")
                     OpenUULogger.shared.warn("CAPTURE", "startFullDesktopSharing: no SCDisplay ready on attempt=\(attempt + 1)")
                     continue

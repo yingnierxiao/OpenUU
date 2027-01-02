@@ -366,6 +366,7 @@ public sealed class InputInjector : IDisposable
         }
     }
 
+    internal HiLinkaNative.HiLinkaDisplay? SelectedDisplay { get; set; }
     private void ProcessFullDesktopEvent(ControlEventMessage msg)
     {
         bool isHighPriority = msg.Type != "mouse" || (msg.EventType ?? 0) != 0;
@@ -377,7 +378,8 @@ public sealed class InputInjector : IDisposable
             return;
         }
 
-        double dpi = Win32Interop.GetDpiScale(IntPtr.Zero);
+        var selectedDisplay=SelectedDisplay;
+        double dpi = selectedDisplay?.Scale ?? Win32Interop.GetDpiScale(IntPtr.Zero);
         if (dpi <= 0.1) dpi = 1.0;
 
         switch (msg.Type)
@@ -390,8 +392,8 @@ public sealed class InputInjector : IDisposable
                     ScheduleHostCursorRestore(20);
                     return;
                 }
-                int px = (int)Math.Round((msg.X ?? 0f) * dpi);
-                int py = (int)Math.Round((msg.Y ?? 0f) * dpi);
+                int px = (selectedDisplay?.X ?? 0) + (int)Math.Round((msg.X ?? 0f) * dpi);
+                int py = (selectedDisplay?.Y ?? 0) + (int)Math.Round((msg.Y ?? 0f) * dpi);
                 uint button = msg.Button ?? 0;
 
                 if (type == 0 || type == 5)
@@ -464,8 +466,8 @@ public sealed class InputInjector : IDisposable
                 if (wheelX == 0 && wheelY == 0)
                     break;
 
-                int px = (int)Math.Round((msg.X ?? 0f) * dpi);
-                int py = (int)Math.Round((msg.Y ?? 0f) * dpi);
+                int px = (selectedDisplay?.X ?? 0) + (int)Math.Round((msg.X ?? 0f) * dpi);
+                int py = (selectedDisplay?.Y ?? 0) + (int)Math.Round((msg.Y ?? 0f) * dpi);
                 MoveCursorIfNeeded(px, py);
                 EmitScrollWheelInputs(wheelX, wheelY);
                 break;

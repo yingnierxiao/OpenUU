@@ -22,6 +22,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         @Volatile var active:HiLinkaRemoteSession?=null; private set
         @JvmStatic fun isHostAuthorized()=active?.let{it.hostRunning&&it.expires>System.currentTimeMillis()/1000}==true
         @JvmStatic fun projectionResult(activity:Activity,request:Int,result:Int,data:Intent?):Boolean {
+            if(request==HiLinkaRemoteFiles.UPLOAD_REQUEST||request==HiLinkaRemoteFiles.DOWNLOAD_REQUEST)return active?.files?.result(request,result,data)?:true
             if(request!=PROJECTION_REQUEST)return false
             val session=active ?: return true
             session.pending=false
@@ -65,6 +66,16 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private var keyboard:HiLinkaRemoteKeyboard?=null
     private var viewerSettings:HiLinkaViewerSettings?=null
     private var desktop=JSONObject()
+    private var files:HiLinkaRemoteFiles?=null
+    private var pendingFiles=false
+    private val hardware=HiLinkaRemoteHardware {code,down,repeat,mods->
+        val id=surfaces.keys.lastOrNull()
+        if(connected&&viewer!=0L&&id!=null)OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,down,repeat,mods)
+    }
+    private val localControls=HiLinkaRemoteLocalControls(activity)
+    private val powerConfirmation=HiLinkaRemoteSystemConfirmation(activity)
+    @Volatile private var audioPlayer:AudioStreamPlayer?=null
+    @Volatile private var audioEnabled=false
     private var peerScope=""
     private var pendingUnlock=""
     private var promptedForLock=false
@@ -125,10 +136,10 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             }
             "disconnect"->disconnectViewer("主控主动断开")
             "keyboard","input_key"->{
-                checkSession(request);val id=request.getInt("window_id")
+                checkSession(request);check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true){"仅观看模式不能发送键盘输入"};val id=request.getInt("window_id")
                 check(windows.containsKey(id)&&surfaces.containsKey(id)){"远端画面尚未就绪"}
                 val token=generation;val boundSession=sessionId
-                val valid={connected&&!destroyed&&generation==token&&sessionId==boundSession&&expires>System.currentTimeMillis()/1000&&windows.containsKey(id)&&surfaces.containsKey(id)}
+                val valid={viewerSettings?.snapshot()?.optBoolean("view_only")!=true&&connected&&!destroyed&&generation==token&&sessionId==boundSession&&expires>System.currentTimeMillis()/1000&&windows.containsKey(id)&&surfaces.containsKey(id)}
                 if(request.getString("action")=="keyboard"){
                     keyboard?.release();keyboard=null
                     if(request.optBoolean("enabled")){
@@ -163,10 +174,52 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                         check(bundle==BUNDLE||(0 until apps.length()).any{apps.optJSONObject(it)?.optString("bundle_id")==bundle}){"无效远端应用"}
                         closed.clear();OpenUUNativeBridge.nativeStartRemoteSession(viewer,bundle,0)
                     }
-                    "input_text"->{val text=request.getString("text");require(text.length<=4096);OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)}
+                    "input_text"->{check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true){"仅观看模式不能输入"};val text=request.getString("text");require(text.length<=4096);OpenUUNativeBridge.nativeSendTextCommit(viewer,id,text)}
                 }
             }
-            "viewer_settings"->{checkSession(request);val value=viewerSettings!!.apply(request.getJSONObject("settings"));for(surface in surfaces.values)surface.configure(value);sendQuality()}
+            "viewer_settings"->{checkSession(request);applyViewerSettings(request.getJSONObject("settings"))}
+            "local_control"->{
+                checkSession(request)
+                val token=generation;val bound=sessionId
+                val valid={connected&&!destroyed&&generation==token&&sessionId==bound&&expires>System.currentTimeMillis()/1000}
+                when(request.getString("operation")){
+                    "rotate"->localControls.rotate()
+                    "pip"->{vault.cancel();pendingUnlock="";keyboard?.hide();localControls.pip()}
+                    "files"->{
+                        check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true){"仅观看模式不能传输文件"}
+                        check(desktop.optBoolean("files_supported")){"请先更新被控端文件组件"}
+                        pendingFiles=true;sendDesktop(JSONObject().put("action","file_access").put("enabled",true))
+                    }
+                    "display"->{
+                        check(desktop.optBoolean("display_supported")){"被控端需要更新显示器选择组件"}
+                        val displays=desktop.optJSONArray("displays")?:JSONArray()
+                        val choices=(0 until displays.length()).map{displays.getJSONObject(it)}
+                        android.app.AlertDialog.Builder(activity).setTitle("选择远端显示器").setItems(choices.map{it.optString("name")+"  "+it.optInt("width")+"×"+it.optInt("height")}.toTypedArray()){_,which->
+                            if(valid()&&which in choices.indices)sendDesktop(JSONObject().put("action","select_display").put("display_id",choices[which].getString("id")))
+                        }.setNegativeButton("取消",null).show()
+                    }
+                    "bitrate"->localControls.bitrate(viewerSettings!!.snapshot().getInt("bitrate"),valid,::applyViewerSettings)
+                    "keyboard","mouse","gamepad"->localControls.showPeripherals(request.getString("operation"))
+                    else->error("未知本机操作")
+                }
+            }
+            "system_operation"->{
+                checkSession(request);check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true){"仅观看模式不能控制系统"}
+                val operation=request.getString("operation");require(operation in setOf("restart","shutdown","task_manager"))
+                check((operation=="task_manager"&&peerPlatform=="windows")||desktop.optBoolean("system_supported")){"被控端需要更新系统操作组件"}
+                val token=generation;val bound=sessionId
+                val valid={connected&&generation==token&&sessionId==bound&&expires>System.currentTimeMillis()/1000&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true}
+                if(operation=="task_manager") {
+                    check(desktop.has("locked")&&!desktop.optBoolean("locked")){"请先解锁远端电脑"}
+                    if(peerPlatform=="windows"){
+                        val id=request.getInt("window_id")
+                        check(surfaces.containsKey(id)){"请先打开远端桌面"}
+                        OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,53,true,false,3)
+                        OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,53,false,false,3)
+                    }else sendDesktop(JSONObject().put("action",operation))
+                }
+                else powerConfirmation.show(operation,valid){sendDesktop(JSONObject().put("action",operation))}
+            }
             "desktop_control"->{checkSession(request);desktopAction(request.getString("operation"),request.optBoolean("enabled"))}
             "status"->{}
             else->error("不支持的原生远控操作")
@@ -187,15 +240,37 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     /** 网页只能读取安全状态白名单，挑战、用户标识和剪贴板正文只留在原生。 */
     private fun publicDesktop()=JSONObject().apply {
-        for(key in arrayOf("locked","unlock_supported","unlock_state","clipboard_supported","privacy_supported","mute_supported","lock_supported","privacy","mute","lock_on_exit","clipboard","message"))if(desktop.has(key))put(key,desktop.get(key))
+        for(key in arrayOf("files_supported","files_enabled","displays","display_supported","selected_display","system_supported","restore_sound","restore_sound_supported","locked","unlock_supported","unlock_state","clipboard_supported","privacy_supported","mute_supported","lock_supported","privacy","mute","lock_on_exit","clipboard","message"))if(desktop.has(key))put(key,desktop.get(key))
         put("credential_saved",desktop.optString("user").isNotEmpty()&&vault.saved(peerScope+"|"+desktop.optString("user")))
     }
     /** 画质通过已有可靠控制协议生效，解码仍固定 H.264。 */
-    private fun sendQuality(){val settings=viewerSettings?.snapshot()?:return;check(OpenUUNativeBridge.nativeSendStreamQuality(viewer,settings.getInt("quality"),settings.getInt("resolution"),settings.getInt("fps"),if(settings.getInt("quality")==1)10000 else 6000,false,true)==0){"画质设置发送失败"}}
+    private fun sendQuality(){val settings=viewerSettings?.snapshot()?:return;val bitrate=if(settings.optBoolean("custom_bitrate"))settings.getInt("bitrate")else if(settings.getInt("quality")==1)10000 else 6000;check(OpenUUNativeBridge.nativeSendStreamQuality(viewer,settings.getInt("quality"),settings.getInt("resolution"),settings.getInt("fps"),bitrate,false,true)==0){"画质设置发送失败"}}
+    private fun applyViewerSettings(input:JSONObject){
+        val value=viewerSettings!!.apply(input)
+        if(value.optBoolean("view_only")){files?.close();files=null;pendingFiles=false;hardware.release();keyboard?.release();keyboard=null;vault.cancel();powerConfirmation.close()}
+        for(surface in surfaces.values)surface.configure(value)
+        if(input.has("key_mapping")&&!value.optBoolean("key_mapping"))hardware.release()
+        if(input.has("auto_unlock")&&!value.optBoolean("auto_unlock")){vault.cancel();pendingUnlock=""}
+        if(input.has("audio")){
+            val enabled=value.optBoolean("audio");audioEnabled=enabled
+            if(enabled&&audioPlayer==null)audioPlayer=AudioStreamPlayer()
+            audioPlayer?.setMuted(!enabled)
+            check(OpenUUNativeBridge.nativeSendAudioControl(viewer,enabled,false)==0){"声音设置发送失败"}
+        }
+        if(input.keys().asSequence().any{it in setOf("quality","fps","resolution","bitrate","custom_bitrate")})sendQuality()
+    }
+    fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {
+        if(!connected||!activity.hasWindowFocus()||keyboard?.ready()==true)return false
+        val settings=viewerSettings?.snapshot()?:return false
+        return hardware.key(event,settings.optBoolean("key_mapping")&&!settings.optBoolean("view_only")&&expires>System.currentTimeMillis()/1000)
+    }
+    fun onUserLeaveHint(){if(connected&&viewerSettings?.snapshot()?.optBoolean("auto_pip")==true&&localControls.pipSupported()){vault.cancel();pendingUnlock="";runCatching{localControls.pip()}.onFailure{status=it.message?:"进入小窗失败"}}}
+    fun viewerAudio(token:Long,codec:Int,flags:Int,channels:Int,rate:Int,ts:Long,data:ByteArray){if(token==generation&&connected&&audioEnabled)audioPlayer?.submitFrame(codec,flags,channels,rate,ts,data)}
     /** 所有桌面消息固定发往当前已验证会话，秘密从不写入快照或日志。 */
     private fun sendDesktop(input:JSONObject){check(connected&&expires>System.currentTimeMillis()/1000){"远控授权已失效"};check(OpenUUNativeBridge.nativeSendDesktopCommand(viewer,input.toString())==0){"桌面指令发送失败"}}
     /** 只接受明确的原生操作名称，网页不得提交密码、目标或剪贴板正文。 */
     private fun desktopAction(operation:String,enabled:Boolean){
+        check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true||operation in setOf("status","forget_credential")){"仅观看模式不能控制桌面"}
         when(operation){
             "unlock"->{if(desktop.optString("unlock_state")=="submitted"){status="正在等待远端系统确认";return};promptedForLock=true;vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
             "forget_credential"->{vault.forget(peerScope+"|"+desktop.optString("user"));status="已删除本机保存的密码"}
@@ -206,7 +281,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     /** 每次锁屏仅自动提示一次；用户取消后只允许主动点按钮重试，避免反复验证和锁定账号。 */
     private fun maybeAutoUnlock(){
-        if(!promptedForLock&&pendingUnlock.isEmpty()&&connected&&surfaces.isNotEmpty()&&activity.hasWindowFocus()&&desktop.optBoolean("locked")&&desktop.optBoolean("unlock_supported")){
+        if(viewerSettings?.snapshot()?.optBoolean("auto_unlock",true)!=false&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true&&!promptedForLock&&pendingUnlock.isEmpty()&&connected&&surfaces.isNotEmpty()&&activity.hasWindowFocus()&&desktop.optBoolean("locked")&&desktop.optBoolean("unlock_supported")){
             promptedForLock=true;desktopAction("unlock",false)
         }
     }
@@ -226,12 +301,12 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     private fun checkSession(request:JSONObject){check(connected&&expires>System.currentTimeMillis()/1000&&request.optString("target")==target&&request.optString("session_id")==sessionId){"远控会话已失效"}}
     private fun snapshot()=JSONObject().put("controller_supported",true).put("host_supported",true).put("host_running",hostRunning).put("host_pending",pending).put("error",error).put("sessions",JSONArray().apply {
-        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("connected",connected).put("status",status).put("error",desktop.optString("capture_error")).put("frames_received",frames).put("keyboard_active",keyboard?.ready()==true).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
+        if(viewer!=0L)put(JSONObject().put("target",target).put("session_id",sessionId).put("name",target).put("platform",peerPlatform).put("connected",connected).put("status",status).put("error",desktop.optString("capture_error")).put("frames_received",frames).put("keyboard_active",keyboard?.ready()==true).put("pip_active",activity.isInPictureInPictureMode).put("viewer_capabilities",JSONObject().put("local_controls",true).put("pip",localControls.pipSupported()).put("peripherals",true)).put("peripherals",localControls.peripherals()).put("apps",apps).put("settings",viewerSettings?.snapshot()?:JSONObject()).put("desktop",publicDesktop()).put("windows",JSONArray(windows.values.toList())))
     })
     fun viewerStatus(token:Long,message:String){main.post {
         if(token!=generation)return@post
         status=message
-        if(message.startsWith("connected to host:")){connected=true;HiLinkaRemoteDiagnostics.event("connect.ready");sendQuality();OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
+        if(message.startsWith("connected to host:")){connected=true;HiLinkaRemoteDiagnostics.event("connect.ready");sendQuality();if(viewerSettings?.snapshot()?.optBoolean("audio")==true)applyViewerSettings(JSONObject().put("audio",true));OpenUUNativeBridge.nativeRequestAppList(viewer);OpenUUNativeBridge.nativeStartRemoteSession(viewer,BUNDLE,DESKTOP)}
         else if(message.contains("disconnected")||message.startsWith("connect failed:")){disconnectViewer("远端连接结束或建立失败");status=message}
     }}
     /** 控制回调统一回主线程，保留光标形状供稍后挂载的窗口使用。 */
@@ -250,9 +325,15 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                     "succeeded"->if(next.has("locked")&&!next.optBoolean("locked")){HiLinkaRemoteDiagnostics.event("unlock.succeeded");status="远端已解锁"}
                     "failed"->{HiLinkaRemoteDiagnostics.event("unlock.failed");status=next.optString("message").ifBlank{"系统未能解锁，请检查密码后重新验证"}}
                 }
+                if(pendingFiles&&next.optBoolean("files_enabled")){
+                    pendingFiles=false
+                    files?.close();val handle=viewer;val expected=generation
+                    files=HiLinkaRemoteFiles(activity,handle,{connected&&viewer==handle&&generation==expected&&expires>System.currentTimeMillis()/1000&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true},{status=it}).also{it.open()}
+                }
                 if(next.has("ok")&&!next.optBoolean("ok"))status=next.optString("message").ifBlank{"远端拒绝操作，请刷新状态后重试"}
                 if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}else maybeAutoUnlock()
             }
+            "fs_response","fs_transfer_progress"->files?.control(event)
             "list_apps_resp"->apps=event.optJSONArray("apps")?:JSONArray()
             "cursor","cursor_update"->{
                 cursorKind=event.optString("kind").ifBlank{"arrow"}
@@ -305,12 +386,12 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         closeViewerSession(handle,reason)
     }
     private fun closeViewerSession(handle:Long,reason:String){
-        keyboard?.release();keyboard=null
+        files?.close();files=null;pendingFiles=false;hardware.release();keyboard?.release();keyboard=null;powerConfirmation.close();audioEnabled=false;audioPlayer?.release();audioPlayer=null;localControls.close()
         HiLinkaRemoteDiagnostics.event("connect.closed")
         android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();OpenUUNativeBridge.nativeDisconnect(handle);OpenUUNativeBridge.nativeDestroyRuntime(handle);viewer=0
     }
     /** 应用进入后台时取消凭据验证，生物识别自身的焦点变化不等于后台。 */
-    fun suspendCredentials(){vault.cancel();pendingUnlock=""}
+    fun suspendCredentials(){hardware.release();vault.cancel();pendingUnlock=""}
     private fun invalidate(){if(lifecycle.invalidate{closeViewerSession(it,"原生授权到期或运行环境失效")})stopHost()}
     fun destroy(){if(destroyed)return;destroyed=true;main.removeCallbacks(tick);invalidate();OpenUUNativeBridge.nativeDestroyRuntime(host);host=0;if(active===this)active=null}
     override fun onControl(json:String){val token=generation;main.post {

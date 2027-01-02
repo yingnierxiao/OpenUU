@@ -288,6 +288,9 @@ public sealed class MultiWindowCaptureManager : IDisposable
 
     public void SyncNow() => SyncAppWindows(forcePublish: true);
 
+    internal HiLinkaNative.HiLinkaDisplay? SelectedDisplay { get; private set; }
+    internal void ResetDisplaySelection() { SelectedDisplay=null; }
+    internal void SelectDisplay(string id) { SelectedDisplay = HiLinkaNative.HiLinkaDisplays.Resolve(id); StartFullDesktopSharing(); }
     private void StartFullDesktopSharing()
     {
         if (_engines.Remove(FullDesktopWindowId, out var old))
@@ -308,6 +311,7 @@ public sealed class MultiWindowCaptureManager : IDisposable
                 OnStatus?.Invoke(L10n.T("host.secure_desktop_blocked"));
             }
         };
+        eng.SelectedDisplay = SelectedDisplay;
         _fullDesktopLogicalSize = eng.StartDesktopCapture(FullDesktopWindowId, _targetFps);
         _isSharingFullDesktop = true;
         _engines[FullDesktopWindowId] = eng;

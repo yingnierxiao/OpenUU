@@ -31,6 +31,25 @@ final class HiLinkaNativeDesktopSession {
         try HiLinkaRemoteContext.prepareEmbedded(directory: directory)
         deviceName = name
         bridge = OpenUUBridge(deviceName: name)
+        if let base=FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask).first { _=bridge.setRemoteToolPolicy(allowFiles:false,allowTerminal:false,filesRoot:base.appendingPathComponent("HiLinka Transfers").path) }
+        desktopControl.displays = { NSScreen.screens.prefix(32).compactMap { screen in
+            guard let id=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            let rect=CGDisplayBounds(id.uint32Value)
+            return ["id":id.stringValue,"name":screen.localizedName,"width":Int(rect.width),"height":Int(rect.height)]
+        } }
+        desktopControl.selectDisplay = { [weak self] id in
+            guard let self,let capture=self.capture else {throw NSError(domain:"HiLinkaDisplay",code:3)}
+            try await capture.selectDesktopDisplay(id)
+            guard self.capture === capture else {throw NSError(domain:"HiLinkaDisplay",code:4)}
+            self.injector.setVirtualDisplayID(id)
+        }
+        desktopControl.setFiles = { [weak self] enabled in
+            guard let self else { return }
+            let base=FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask).first!.appendingPathComponent("HiLinka Transfers",isDirectory:true)
+            try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true)
+            guard base.resolvingSymlinksInPath().standardizedFileURL == base.standardizedFileURL else { throw self.failure("文件目录不能是链接") }
+            guard self.bridge.setRemoteToolPolicy(allowFiles:enabled,allowTerminal:false,filesRoot:base.path) else { throw self.failure("文件策略未生效") }
+        }
         desktopControl.send = { [weak self] in self?.bridge.sendDesktopState($0) }
         desktopControl.setPrivacy = { [weak self] enabled in
             guard let self else { return }
@@ -227,6 +246,7 @@ final class HiLinkaNativeDesktopSession {
 
     /// 结束客户端会话同时清除其画质配置，下一位客户端必须重新提供自己的设置。
     private func stopCapture() {
+        injector.setVirtualDisplayID(0)
         injector.stopCursorPositionReporting()
         sleepPreventer.updateState(hostListening: hostRunning, activeClientConnected: false, preventDisplaySleepDuringSession: true)
         errorMessage = ""

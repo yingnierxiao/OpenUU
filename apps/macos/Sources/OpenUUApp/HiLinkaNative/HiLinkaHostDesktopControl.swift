@@ -7,12 +7,19 @@ import Foundation
 final class HiLinkaHostDesktopControl {
     var send: (([String: Any]) -> Void)?
     var setPrivacy: ((Bool) async throws -> Void)?
+    var displays: (() -> [[String:Any]])?
+    var selectDisplay: ((CGDirectDisplayID) async throws -> Void)?
+    private var selectedDisplay = ""
+    private var displayPending = false
+    var setFiles: ((Bool) throws -> Void)?
+    private var filesEnabled = false
     var clearPrivacy: (() -> Void)?
     private let mute = HiLinkaHostMute()
     private var challenge = HiLinkaUnlockChallenge()
     private var lastLocked: Bool?
     private var lockOnExit = false
     private var clipboard = false
+    private var restoreSound = true
     private var muted = false
     private var privacy = false
     private var pasteboardChange = NSPasteboard.general.changeCount
@@ -125,6 +132,26 @@ final class HiLinkaHostDesktopControl {
                 } catch { self.reply(request, "隐私屏未能开启，已恢复本机显示", ok: false) }
             }
             return
+        case "select_display":
+            guard !displayPending, let selectDisplay, let value=input["display_id"] as? String, let id=UInt32(value), displays?().contains(where:{$0["id"] as? String == value}) == true else { reply(request,"显示器已移除或正在切换",ok:false);return }
+            displayPending=true;let token=epoch
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { if self.epoch==token { self.displayPending=false } }
+                do { try await selectDisplay(id);guard self.active,self.epoch==token else{return};self.selectedDisplay=value;self.reply(request,"显示器已切换",ok:true) }
+                catch { if self.active,self.epoch==token {self.reply(request,"显示器未能切换，请刷新列表",ok:false)} }
+            }
+            return
+        case "file_access":
+            guard locked() == false else { reply(request,"请先解锁远端电脑",ok:false);return }
+            guard let setFiles else { reply(request,"此主机未启用文件组件",ok:false);return }
+            do { let enabled=input["enabled"] as? Bool == true; try setFiles(enabled);filesEnabled=enabled }
+            catch { reply(request,"文件传输目录不可用",ok:false);return }
+        case "restore_sound": restoreSound = input["enabled"] as? Bool == true
+        case "restart", "shutdown", "task_manager":
+            do { try HiLinkaSystemOperations.execute(action); reply(request,"已提交系统操作",ok:true) }
+            catch { reply(request,"系统未接受此操作，请检查本机自动化权限",ok:false) }
+            return
         case "end": finish(); return
         default: reply(request, "此主机不支持该操作", ok: false); return
         }
@@ -139,7 +166,7 @@ final class HiLinkaHostDesktopControl {
 
     /// 设备状态只包含非秘密元数据，剪贴板正文走独立原生响应。
     private func state() -> [String: Any] {
-        var result: [String: Any] = ["capture_error": captureError, "unlock_state": unlockState, "message": unlockMessage, "user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
+        var result: [String: Any] = ["display_supported": selectDisplay != nil, "displays": displays?() ?? [], "selected_display":selectedDisplay, "files_supported": setFiles != nil, "files_enabled": filesEnabled, "system_supported": true, "restore_sound_supported": true, "restore_sound": restoreSound, "capture_error": captureError, "unlock_state": unlockState, "message": unlockMessage, "user": NSUserName(), "unlock_supported": secureField() != nil, "clipboard_supported": true,
             "privacy_supported": true, "mute_supported": mute.supported, "lock_supported": AXIsProcessTrusted(), "challenge": challenge.value,
             "privacy": privacy, "mute": muted, "lock_on_exit": lockOnExit, "clipboard": clipboard]
         if let value = locked() { result["locked"] = value }
@@ -170,10 +197,13 @@ final class HiLinkaHostDesktopControl {
     }
     /// 断开、撤权及退出都恢复音频和遮罩；用户设置了结束锁屏才锁屏。
     func finish() {
+        if filesEnabled { try? setFiles?(false); filesEnabled=false }
         epoch &+= 1; challenge.clear(); let shouldLock = active && lockOnExit
         captureError = ""; unlockState = "idle"; unlockMessage = ""; unlockSubmittedAt = 0
+        selectedDisplay="";displayPending=false
         active = false; privacyPending = false; clipboard = false; lockOnExit = false; muted = false; privacy = false; lastState = Data()
-        mute.restore(); clearPrivacy?()
+        if restoreSound { mute.restore() } else { mute.keepCurrent() }
+        restoreSound = true; clearPrivacy?()
         if shouldLock { lockScreen() }
     }
 }
