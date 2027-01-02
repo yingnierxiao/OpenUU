@@ -12,4 +12,6 @@
 - (void)cursorKind:(NSString *)kind;
 - (void)configure:(NSDictionary *)settings;
 - (void)releasePointer;
+/// 被控端的归一化光标用于软键盘遮挡时平移画面。
+- (void)remotePointer:(CGPoint)pointer;
 @end

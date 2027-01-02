@@ -178,6 +178,7 @@ impl HostActiveSession {
 
 pub struct HostSessionCoordinator {
     bridge: Arc<CoreBridge>,
+    desktop: Mutex<super::desktop_control::HostDesktopControl>,
     catalog: Mutex<DesktopAppCatalog>,
     mobile_vp: MobileViewportCoordinator,
     audio_streamer: HostAudioStreamer,
@@ -216,6 +217,7 @@ impl HostSessionCoordinator {
 
         let coord = Arc::new(Self {
             bridge: bridge.clone(),
+            desktop: Mutex::new(super::desktop_control::HostDesktopControl::new(bridge.clone(), x11_opt.clone())),
             catalog: Mutex::new(DesktopAppCatalog::scan()),
             mobile_vp: MobileViewportCoordinator::new(),
             audio_streamer,
@@ -247,6 +249,13 @@ impl HostSessionCoordinator {
             .spawn(move || c_capture.x11_and_topology_worker_loop())
             .expect("spawn host capture loop");
 
+        let weak=Arc::downgrade(&coord);
+        thread::Builder::new().name("hilinka-desktop-state".into()).spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            let Some(coordinator)=weak.upgrade() else { break; };
+            if coordinator.closed.load(Ordering::Relaxed){break;}
+            if let Ok(mut desktop)=coordinator.desktop.lock(){desktop.tick();};
+        }).expect("spawn desktop state worker");
         coord
     }
 
@@ -314,6 +323,7 @@ impl HostSessionCoordinator {
                 BridgeEvent::Status(msg) => {
                     let lc = msg.to_ascii_lowercase();
                     if lc.starts_with("client connected:") {
+                        if let Ok(mut desktop)=self.desktop.lock(){desktop.begin();}
                         // Replacing an active peer need not emit a disconnect first.
                         if let Ok(mut sess) = self.session.lock() {
                             sess.reset_network();
@@ -329,6 +339,7 @@ impl HostSessionCoordinator {
     }
 
     fn on_client_disconnected(&self) {
+        if let Ok(mut desktop)=self.desktop.lock(){desktop.finish();}
         self.audio_streamer.set_active_scope(false);
         if let Ok(mut sess) = self.session.lock() {
             sess.clear_streams();
@@ -340,6 +351,7 @@ impl HostSessionCoordinator {
 
     fn handle_control_event(&self, ctrl: ControlEvent) {
         match ctrl {
+            ControlEvent::DesktopCommand { desktop_json } => { if let Ok(mut desktop)=self.desktop.lock(){desktop.receive(&desktop_json);} }
             ControlEvent::ListAppsReq { include_installed } => {
                 let apps = self.build_app_catalog_response(include_installed);
                 let _ = self.bridge.send_app_list(&apps);
@@ -402,7 +414,7 @@ impl HostSessionCoordinator {
                 mute_host,
             } => {
                 self.audio_streamer
-                    .update_preferences(audio_enabled, mute_host);
+                    .update_preferences(audio_enabled, mute_host && !self.bridge.hilinka_mode());
             }
             ControlEvent::StreamQuality {
                 quality_mode,
@@ -832,7 +844,7 @@ impl HostSessionCoordinator {
     fn handle_mouse(&self, window_id: u32, x: f32, y: f32, event_type: i32, button: u32) {
         if let Some(x11) = self.ensure_x11() {
             let (rx, ry) = if window_id == FULL_DESKTOP_WINDOW_ID || window_id == 0 {
-                (x.round() as i16, y.round() as i16)
+                match x11.desktop_point_to_root(x,y){Some(point)=>point,None=>return}
             } else if let Some(pt) = x11.window_point_to_root(window_id, x, y) {
                 pt
             } else {
@@ -876,7 +888,7 @@ impl HostSessionCoordinator {
     fn handle_scroll(&self, window_id: u32, x: f32, y: f32, delta_x: f32, delta_y: f32) {
         if let Some(x11) = self.ensure_x11() {
             let (rx, ry) = if window_id == FULL_DESKTOP_WINDOW_ID || window_id == 0 {
-                (x.round() as i16, y.round() as i16)
+                match x11.desktop_point_to_root(x,y){Some(point)=>point,None=>return}
             } else if let Some(pt) = x11.window_point_to_root(window_id, x, y) {
                 pt
             } else {

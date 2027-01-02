@@ -83,10 +83,14 @@ internal sealed class HiLinkaNativeSession : IDisposable
                 var device = new ManagedRemoteDevice { Id = "ephemeral:hilinka:" + target, Target = target,
                     Alias = "HiLinka · " + (request.GetProperty("name").GetString() ?? target), Port = request.GetProperty("port").GetUInt16() };
                 _state.ConnectDeviceWithPassword(device, request.GetProperty("access_code").GetString() ?? "", autoOpenDesktop: true, savePassword: false);
+                foreach(var session in _state.HiLinkaSessions)session.HiLinkaAuthorizationValid=()=>_leaseExpiresAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 break;
             case "disconnect": _state.DisconnectAllClientSessions(); break;
+            case "viewer_settings": case "desktop_control": case "local_control": case "system_operation":
+                Selected(request).HiLinkaControls.Action(request); break;
             case "input_text":
                 var active = Selected(request);
+                if(active.HiLinkaControls.ViewOnly)throw new InvalidOperationException("仅观看模式不能输入。");
                 var text = request.GetProperty("text").GetString() ?? "";
                 if (System.Text.Encoding.UTF8.GetByteCount(text) > 4096) throw new InvalidOperationException("输入文本过长。");
                 active.Bridge.SendTextCommit(request.GetProperty("window_id").GetUInt32(), text);
@@ -97,6 +101,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
             case "start_app":
                 var client = Selected(request);
                 var bundle = request.GetProperty("bundle_id").GetString();
+                if(bundle=="__openuu_full_desktop__"){client.OpenFullDesktop();break;}
                 var app = client.RemoteApps.FirstOrDefault(item => item.BundleId == bundle)
                     ?? throw new InvalidOperationException("无效的远端应用。");
                 client.OpenApp(app);
@@ -116,7 +121,7 @@ internal sealed class HiLinkaNativeSession : IDisposable
         }
         return new { pid = Environment.ProcessId, application_shell_created = System.Windows.Application.Current.MainWindow != null, updated_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), host_running = _systemHostRunning,
             sessions = _state.HiLinkaSessions.Select(session => new { target = session.Target, session_id = session.HiLinkaSessionId, name = session.Alias, connected = session.IsConnected, windows = session.HiLinkaWindows,
-                status = session.StatusMessage, error = string.IsNullOrEmpty(session.HiLinkaCaptureError) ? session.ErrorMessage : session.HiLinkaCaptureError, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
+                settings=session.HiLinkaControls.Settings, desktop=session.HiLinkaControls.Desktop, viewer_capabilities=new{local_controls=true,local_operations=new[]{"files","display"}}, status = session.StatusMessage, error = string.IsNullOrEmpty(session.HiLinkaCaptureError) ? session.ErrorMessage : session.HiLinkaCaptureError, frames_received = session.HiLinkaFramesReceived, open_windows = session.OpenWindowCount,
                 apps = session.RemoteApps.Select(app => new { bundle_id = app.BundleId, name = app.Name,
                     windows = app.Windows.Select(window => new { window_id = window.WindowId, title = window.Title }) }) }).ToArray(), error = "" };
     }

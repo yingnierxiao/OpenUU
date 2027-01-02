@@ -139,13 +139,13 @@ impl Drop for HostAudioStreamer {
     }
 }
 
-struct SinkMuteGuard {
+pub(crate) struct SinkMuteGuard {
     was_muted_before: bool,
     touched: bool,
 }
 
 impl SinkMuteGuard {
-    fn new(mute_now: bool) -> Self {
+    pub(crate) fn new(mute_now: bool) -> Self {
         let was_muted_before = query_default_sink_muted().unwrap_or(false);
         if mute_now && !was_muted_before {
             set_default_sink_mute(true);
@@ -162,10 +162,17 @@ impl SinkMuteGuard {
     }
 }
 
+impl SinkMuteGuard {
+    pub(crate) fn supported() -> bool { query_default_sink_muted().is_some() }
+    pub(crate) fn set(&mut self, muted:bool)->bool {
+        if set_default_sink_mute(muted){self.touched=true;true}else{false}
+    }
+}
+
 impl Drop for SinkMuteGuard {
     fn drop(&mut self) {
-        if self.touched && !self.was_muted_before {
-            set_default_sink_mute(false);
+        if self.touched {
+            set_default_sink_mute(self.was_muted_before);
         }
     }
 }
@@ -198,14 +205,14 @@ fn query_default_sink_muted() -> Option<bool> {
     Some(s.contains("yes"))
 }
 
-fn set_default_sink_mute(mute: bool) {
-    let _ = Command::new("pactl")
+fn set_default_sink_mute(mute: bool) -> bool {
+    Command::new("pactl")
         .args([
             "set-sink-mute",
             "@DEFAULT_SINK@",
             if mute { "1" } else { "0" },
         ])
-        .status();
+        .status().is_ok_and(|status|status.success())
 }
 
 fn build_aac_encoder(on_audio: EncodedAudioCallback) -> Option<(gst::Pipeline, gst_app::AppSrc)> {

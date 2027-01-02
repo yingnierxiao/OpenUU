@@ -12,10 +12,21 @@ enum HiLinkaSystemOperations {
         default: throw NSError(domain: "HiLinkaSystemOperations", code: 1)
         }
     }
-    static func execute(_ action: String) throws {
-        let (file,args) = try plan(action)
-        let process=Process();process.executableURL=URL(fileURLWithPath:file);process.arguments=args
-        process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
-        try process.run()
+    static func execute(_ action: String) async throws {
+        let (file, args) = try plan(action)
+        let process = Process(); process.executableURL = URL(fileURLWithPath: file); process.arguments = args
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            process.terminationHandler = { child in
+                if child.terminationStatus == 0 { continuation.resume() }
+                else { continuation.resume(throwing: NSError(domain: "HiLinkaSystemOperations", code: Int(child.terminationStatus))) }
+            }
+            do { try process.run() }
+            catch { process.terminationHandler = nil; continuation.resume(throwing: error); return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))
+                if process.isRunning { process.terminate() }
+            }
+        }
     }
 }

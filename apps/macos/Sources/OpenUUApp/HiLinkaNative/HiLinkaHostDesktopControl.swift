@@ -31,6 +31,8 @@ final class HiLinkaHostDesktopControl {
     private var epoch: UInt64 = 0
     private var lastState = Data()
     private var privacyPending = false
+    private var systemPending = false
+    var executeSystemOperation: (String) async throws -> Void = HiLinkaSystemOperations.execute
 
     /// 锁屏状态缺失时保留 unknown，禁止把无法确定当成未锁屏。
     private func locked() -> Bool? {
@@ -143,19 +145,25 @@ final class HiLinkaHostDesktopControl {
             }
             return
         case "file_access":
-            guard locked() == false else { reply(request,"请先解锁远端电脑",ok:false);return }
+            guard input["enabled"] as? Bool != true || locked() == false else { reply(request,"请先解锁远端电脑",ok:false);return }
             guard let setFiles else { reply(request,"此主机未启用文件组件",ok:false);return }
             do { let enabled=input["enabled"] as? Bool == true; try setFiles(enabled);filesEnabled=enabled }
             catch { reply(request,"文件传输目录不可用",ok:false);return }
         case "restore_sound": restoreSound = input["enabled"] as? Bool == true
         case "restart", "shutdown", "task_manager":
-            do { try HiLinkaSystemOperations.execute(action); reply(request,"已提交系统操作",ok:true) }
-            catch { reply(request,"系统未接受此操作，请检查本机自动化权限",ok:false) }
+            guard !systemPending else { reply(request,"系统操作正在确认",ok:false);return }
+            systemPending=true;let token=epoch
+            Task { @MainActor [weak self] in
+                guard let self, self.active, self.epoch==token else {return}
+                defer { if self.epoch==token {self.systemPending=false} }
+                do { try await self.executeSystemOperation(action);if self.active,self.epoch==token {self.reply(request,"系统已接受操作",ok:true)} }
+                catch { if self.active,self.epoch==token {self.reply(request,"系统未接受此操作，请检查本机自动化权限",ok:false)} }
+            }
             return
         case "end": finish(); return
         default: reply(request, "此主机不支持该操作", ok: false); return
         }
-        publish(force: true)
+        reply(request, "", ok: true)
     }
 
     /// 采集结果随现有桌面状态发送，避免控制端只得到连接成功而静默黑屏。
@@ -197,6 +205,7 @@ final class HiLinkaHostDesktopControl {
     }
     /// 断开、撤权及退出都恢复音频和遮罩；用户设置了结束锁屏才锁屏。
     func finish() {
+        systemPending = false
         if filesEnabled { try? setFiles?(false); filesEnabled=false }
         epoch &+= 1; challenge.clear(); let shouldLock = active && lockOnExit
         captureError = ""; unlockState = "idle"; unlockMessage = ""; unlockSubmittedAt = 0

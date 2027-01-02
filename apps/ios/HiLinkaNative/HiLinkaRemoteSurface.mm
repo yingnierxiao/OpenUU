@@ -4,6 +4,8 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <vector>
 
+@interface HiLinkaRemoteSurface () <UIGestureRecognizerDelegate>
+@end
 @implementation HiLinkaRemoteSurface {
     AVSampleBufferDisplayLayer *_display;
     CMVideoFormatDescriptionRef _format;
@@ -24,10 +26,25 @@
     BOOL _touching;
     NSUInteger _touchGeneration;
     BOOL _cursorVisible;
+    BOOL _viewOnly;
+    CGFloat _zoom;
+    CGPoint _offset;
+    CGRect _keyboardFrame;
+    CGSize _keyboardBaseSize;
+    BOOL _keyboardVisible;
+    CGFloat _pinchStart;
+    NSInteger _twoFingerMode;
+    UIPinchGestureRecognizer *_pinch;
+    UIPanGestureRecognizer *_scroll;
+
 }
 - (instancetype)init {
     if ((self=[super initWithFrame:CGRectZero])) {
-        self.backgroundColor=UIColor.blackColor;
+        self.backgroundColor=UIColor.blackColor;self.clipsToBounds=YES;self.multipleTouchEnabled=YES;_zoom=1;
+        _pinch=[[UIPinchGestureRecognizer alloc]initWithTarget:self action:@selector(pinch:)];_pinch.delegate=self;[self addGestureRecognizer:_pinch];
+        _scroll=[[UIPanGestureRecognizer alloc]initWithTarget:self action:@selector(scroll:)];_scroll.minimumNumberOfTouches=2;_scroll.maximumNumberOfTouches=2;_scroll.delegate=self;[self addGestureRecognizer:_scroll];
+        [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
+        [[NSNotificationCenter defaultCenter]addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillHideNotification object:nil];
         _display=[AVSampleBufferDisplayLayer layer];_display.videoGravity=AVLayerVideoGravityResizeAspect;
         [self.layer addSublayer:_display];_waitingKeyframe=YES;
         _cursorVisible=YES;_pointer=CGPointMake(.5,.5);_cursor=[HiLinkaRemoteCursor new];_cursor.hidden=YES;[self addSubview:_cursor];
@@ -35,8 +52,63 @@
     return self;
 }
 /// 解码层与光标使用同一有效视频区域，旋转后按当前尺寸重新布局。
-- (void)layoutSubviews { [self releasePointer];[super layoutSubviews];[CATransaction begin];[CATransaction setDisableActions:YES];_display.frame=self.bounds;if(_format){CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);_cursor.frame=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);}[CATransaction commit]; }
-- (void)dealloc { if(_format)CFRelease(_format); }
+- (void)layoutSubviews { [self releasePointer];[super layoutSubviews];[self updateCanvas]; }
+- (void)dealloc { [[NSNotificationCenter defaultCenter]removeObserver:self];if(_format)CFRelease(_format); }
+/// 视频层、光标和点击反变换严格共用同一画布矩形。
+- (CGFloat)visibleHeight {
+    if(!_keyboardVisible||!self.window)return self.bounds.size.height;
+    CGRect window=[self.window convertRect:_keyboardFrame fromWindow:nil];CGRect local=[self convertRect:window fromView:self.window];
+    CGRect overlap=CGRectIntersection(self.bounds,local);
+    return CGRectIsNull(overlap)||overlap.size.width<self.bounds.size.width*.5?self.bounds.size.height:MAX(1,MIN(self.bounds.size.height,CGRectGetMinY(overlap)));
+}
+- (CGRect)canvasRect {
+    if(!_format)return self.bounds;CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);
+    CGRect base=self.bounds;if(_keyboardVisible&&_keyboardBaseSize.width>0)base.size=_keyboardBaseSize;
+    CGRect fit=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),base);
+    CGFloat width=fit.size.width*_zoom,height=fit.size.height*_zoom,visible=[self visibleHeight];
+    CGFloat x=CGRectGetMidX(fit)-width/2+_offset.x,y=CGRectGetMidY(fit)-height/2+_offset.y;
+    x=width<=self.bounds.size.width?(self.bounds.size.width-width)/2:MIN(0,MAX(self.bounds.size.width-width,x));
+    y=height<=visible?(visible-height)/2:MIN(0,MAX(visible-height,y));
+    return CGRectMake(x,y,width,height);
+}
+- (void)updateCanvas {CGRect rect=[self canvasRect];[CATransaction begin];[CATransaction setDisableActions:YES];_display.videoGravity=AVLayerVideoGravityResize;_display.frame=rect;_cursor.frame=rect;[CATransaction commit];}
+- (void)keyboard:(NSNotification *)note {
+    CGRect frame=[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    BOOL showing=![note.name isEqual:UIKeyboardWillHideNotification]&&frame.origin.y<UIScreen.mainScreen.bounds.size.height;
+    if(showing&&!_keyboardVisible)_keyboardBaseSize=self.bounds.size;
+    _keyboardFrame=frame;_keyboardVisible=showing;[self followPointer];[self updateCanvas];
+}
+- (void)followPointer {
+    if(!_keyboardVisible)return;CGRect rect=[self canvasRect];CGFloat visible=[self visibleHeight];
+    CGFloat y=rect.origin.y+_pointer.y*rect.size.height,margin=MIN(36,visible/4);
+    if(y>visible-margin)_offset.y-=y-visible+margin;else if(y<margin)_offset.y+=margin-y;
+    [self updateCanvas];
+}
+- (void)remotePointer:(CGPoint)pointer {if(!isfinite(pointer.x)||!isfinite(pointer.y)||pointer.x<0||pointer.x>1||pointer.y<0||pointer.y>1)return;_pointer=pointer;_cursor.normalizedPosition=pointer;[self followPointer];}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)one shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {return YES;}
+- (void)pinch:(UIPinchGestureRecognizer *)gesture {
+    if(gesture.state==UIGestureRecognizerStateBegan){[self releasePointer];_pinchStart=_zoom;}
+    if(gesture.state==UIGestureRecognizerStateChanged){
+        if(_twoFingerMode==1)return;
+        if(_twoFingerMode==0&&fabs(log(gesture.scale))<.04)return;
+        _twoFingerMode=2;CGRect previous=[self canvasRect];CGPoint anchor=[gesture locationInView:self];
+        CGFloat nx=(anchor.x-previous.origin.x)/MAX(1,previous.size.width),ny=(anchor.y-previous.origin.y)/MAX(1,previous.size.height);
+        _zoom=MIN(4,MAX(1,_pinchStart*gesture.scale));CGRect next=[self canvasRect];
+        _offset.x+=anchor.x-next.origin.x-nx*next.size.width;_offset.y+=anchor.y-next.origin.y-ny*next.size.height;[self updateCanvas];
+    }
+    if(gesture.state==UIGestureRecognizerStateEnded||gesture.state==UIGestureRecognizerStateCancelled)_twoFingerMode=0;
+}
+- (void)scroll:(UIPanGestureRecognizer *)gesture {
+    if(gesture.state==UIGestureRecognizerStateBegan){[self releasePointer];_twoFingerMode=0;}
+    CGPoint translation=[gesture translationInView:self];
+    if(gesture.state==UIGestureRecognizerStateChanged&&!_viewOnly&&self.runtime){
+        if(_twoFingerMode==2)return;
+        if(_twoFingerMode==0&&hypot(translation.x,translation.y)<6)return;
+        if(_pinch.state==UIGestureRecognizerStateChanged&&fabs(log(_pinch.scale))>=.04)return;
+        _twoFingerMode=1;openuu_send_scroll_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,translation.x*2,-translation.y*2,true,0);[gesture setTranslation:CGPointZero inView:self];
+    }
+    if(gesture.state==UIGestureRecognizerStateEnded||gesture.state==UIGestureRecognizerStateCancelled)_twoFingerMode=0;
+}
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags width:(uint16_t)width height:(uint16_t)height {
     // 首版协商 H.264，避免不同系统对 HEVC 配置单元支持不一致。
     if(codec!=1||packet.length>16*1024*1024)return;
@@ -83,10 +155,10 @@
 }
 /// 两种模式共享当前逻辑光标；相对移动抬起再落下不会跳到手指位置。
 - (void)pointer:(NSSet<UITouch *> *)touches kind:(uint8_t)kind {
-    if(!self.runtime||!_format||!_logicalWidth||!_logicalHeight)return;
-    CGPoint point=[touches.anyObject locationInView:self];CMVideoDimensions size=CMVideoFormatDescriptionGetDimensions(_format);
-    CGRect rect=AVMakeRectWithAspectRatioInsideRect(CGSizeMake(size.width,size.height),self.bounds);
-    if(kind==1&&!CGRectContainsPoint(rect,point))return;
+    if(_viewOnly||!self.runtime||!_format||!_logicalWidth||!_logicalHeight)return;
+    CGPoint point=[touches.anyObject locationInView:self];
+    CGRect rect=[self canvasRect];
+    if(kind==1&&!_relative&&!CGRectContainsPoint(rect,point))return;
     if(rect.size.width<=0||rect.size.height<=0)return;
     if(kind==1){
         _touchStart=point;_touchLast=point;_touchTime=NSProcessInfo.processInfo.systemUptime;_moved=NO;_touching=YES;NSUInteger token=++_touchGeneration;
@@ -104,16 +176,16 @@
         _pointer=CGPointMake(fmin(1,fmax(0,(point.x-rect.origin.x)/rect.size.width)),fmin(1,fmax(0,(point.y-rect.origin.y)/rect.size.height)));
         if(kind==1)_pressed=YES;if(kind==2)_pressed=NO;
     }
-    _touchLast=point;_cursor.normalizedPosition=_pointer;
+    _touchLast=point;_cursor.normalizedPosition=_pointer;[self followPointer];
     openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,kind,0,1,0);
 }
 /// 配置和旋转、取消均释放可能按下的鼠标。
 - (void)releasePointer {_touchGeneration++;_touching=NO;if(_pressed&&self.runtime)openuu_send_mouse_event(self.runtime,self.windowID,_pointer.x*_logicalWidth,_pointer.y*_logicalHeight,2,0,1,0);_pressed=NO;_moved=YES;}
 /// 光标显隐不改变触控坐标和相对指针的位置。
-- (void)configure:(NSDictionary *)settings {[self releasePointer];_relative=[settings[@"input_mode"] isEqual:@"pointer"];_cursorVisible=[settings[@"cursor"] boolValue];_cursor.hidden=!_cursorVisible;}
+- (void)configure:(NSDictionary *)settings {[self releasePointer];_relative=[settings[@"input_mode"] isEqual:@"pointer"];_viewOnly=[settings[@"view_only"] boolValue];_cursorVisible=[settings[@"cursor"] boolValue];_cursor.hidden=!_cursorVisible;}
 /// 工具栏仅在已解码画面上执行固定操作，不接收外部传入的任意坐标。
 - (void)pointerAction:(NSString *)operation {
-    if(!self.runtime||!_logicalWidth||!_logicalHeight)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"请等待远端画面就绪" userInfo:nil];
+    if(_viewOnly||!self.runtime||!_logicalWidth||!_logicalHeight)@throw [NSException exceptionWithName:@"HiLinkaRemote" reason:@"请等待远端画面就绪" userInfo:nil];
     float x=_pointer.x*_logicalWidth,y=_pointer.y*_logicalHeight;int result=0;
     if([operation isEqual:@"left_click"]||[operation isEqual:@"right_click"]){uint32_t button=[operation isEqual:@"right_click"]?1:0;int down=openuu_send_mouse_event(self.runtime,self.windowID,x,y,1,button,1,0);int up=openuu_send_mouse_event(self.runtime,self.windowID,x,y,2,button,1,0);result=down?down:up;}
     else if([operation isEqual:@"scroll_up"]||[operation isEqual:@"scroll_down"])result=openuu_send_scroll_event(self.runtime,self.windowID,x,y,0,[operation isEqual:@"scroll_up"]?120:-120,true,0);
@@ -122,8 +194,8 @@
 }
 /// 远端形状通知与已归一化的位置分别保存。
 - (void)cursorKind:(NSString *)kind {[_cursor setKind:kind];}
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:1];}
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:3];}
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self pointer:touches kind:2];}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {if(event.allTouches.count>1){[self releasePointer];return;}[self pointer:touches kind:1];}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {if(event.allTouches.count>1)return;[self pointer:touches kind:3];}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {if(!_touching)return;[self pointer:touches kind:2];}
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {[self releasePointer];}
 @end

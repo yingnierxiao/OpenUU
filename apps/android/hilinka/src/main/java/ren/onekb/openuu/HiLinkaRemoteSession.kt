@@ -68,6 +68,8 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     private var desktop=JSONObject()
     private var files:HiLinkaRemoteFiles?=null
     private var pendingFiles=false
+    private var fileRequest=""
+    private var fileDeadline=0L
     private val hardware=HiLinkaRemoteHardware {code,down,repeat,mods->
         val id=surfaces.keys.lastOrNull()
         if(connected&&viewer!=0L&&id!=null)OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,code,down,repeat,mods)
@@ -86,7 +88,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     @Volatile private var frameGate=HiLinkaRemoteFrameGate()
     private val requestScheduled=java.util.concurrent.atomic.AtomicBoolean(false)
     private val keyframeRequests=HashMap<Int,Long>()
-    private val tick=object:Runnable {override fun run(){if(lifecycle.shouldInvalidate(System.currentTimeMillis()/1000))invalidate();main.postDelayed(this,1000)}}
+    private val tick=object:Runnable {override fun run(){if(lifecycle.shouldInvalidate(System.currentTimeMillis()/1000))invalidate();if(pendingFiles&&android.os.SystemClock.elapsedRealtime()>=fileDeadline){runCatching{revokeFiles()}.onFailure{status="文件授权撤销失败，连接已关闭"};if(connected)status="文件访问授权超时，请重试"};main.postDelayed(this,1000)}}
     init {
         HiLinkaRemoteDiagnostics.install(activity.applicationContext)
         File(directory).mkdirs()
@@ -188,7 +190,8 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                     "files"->{
                         check(viewerSettings?.snapshot()?.optBoolean("view_only")!=true){"仅观看模式不能传输文件"}
                         check(desktop.optBoolean("files_supported")){"请先更新被控端文件组件"}
-                        pendingFiles=true;sendDesktop(JSONObject().put("action","file_access").put("enabled",true))
+                        check(!pendingFiles){"正在等待文件访问授权"};pendingFiles=true;fileRequest=UUID.randomUUID().toString();fileDeadline=android.os.SystemClock.elapsedRealtime()+10000
+                        try{sendDesktop(JSONObject().put("action","file_access").put("enabled",true).put("request_id",fileRequest))}catch(e:Exception){pendingFiles=false;fileRequest="";throw e}
                     }
                     "display"->{
                         check(desktop.optBoolean("display_supported")){"被控端需要更新显示器选择组件"}
@@ -245,9 +248,16 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
     }
     /** 画质通过已有可靠控制协议生效，解码仍固定 H.264。 */
     private fun sendQuality(){val settings=viewerSettings?.snapshot()?:return;val bitrate=if(settings.optBoolean("custom_bitrate"))settings.getInt("bitrate")else if(settings.getInt("quality")==1)10000 else 6000;check(OpenUUNativeBridge.nativeSendStreamQuality(viewer,settings.getInt("quality"),settings.getInt("resolution"),settings.getInt("fps"),bitrate,false,true)==0){"画质设置发送失败"}}
+    /** 取消本地在途传输与远端策略分别处理；仅观看时不能遗留文件访问授权。 */
+    private fun revokeFiles(){
+        val revoke=pendingFiles||files!=null||desktop.optBoolean("files_enabled")
+        files?.close();files=null;pendingFiles=false;fileRequest="";fileDeadline=0
+        if(revoke&&connected&&viewer!=0L&&expires>System.currentTimeMillis()/1000)
+            try{sendDesktop(JSONObject().put("action","file_access").put("enabled",false).put("request_id",UUID.randomUUID().toString()))}catch(e:Exception){disconnectViewer("文件访问撤销失败");error="文件访问撤销失败，连接已关闭"}
+    }
     private fun applyViewerSettings(input:JSONObject){
         val value=viewerSettings!!.apply(input)
-        if(value.optBoolean("view_only")){files?.close();files=null;pendingFiles=false;hardware.release();keyboard?.release();keyboard=null;vault.cancel();powerConfirmation.close()}
+        if(value.optBoolean("view_only")){revokeFiles();hardware.release();keyboard?.release();keyboard=null;vault.cancel();powerConfirmation.close()}
         for(surface in surfaces.values)surface.configure(value)
         if(input.has("key_mapping")&&!value.optBoolean("key_mapping"))hardware.release()
         if(input.has("auto_unlock")&&!value.optBoolean("auto_unlock")){vault.cancel();pendingUnlock=""}
@@ -325,11 +335,13 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                     "succeeded"->if(next.has("locked")&&!next.optBoolean("locked")){HiLinkaRemoteDiagnostics.event("unlock.succeeded");status="远端已解锁"}
                     "failed"->{HiLinkaRemoteDiagnostics.event("unlock.failed");status=next.optString("message").ifBlank{"系统未能解锁，请检查密码后重新验证"}}
                 }
-                if(pendingFiles&&next.optBoolean("files_enabled")){
-                    pendingFiles=false
+                if(pendingFiles&&next.optString("request_id")==fileRequest&&next.optBoolean("ok")&&next.optBoolean("files_enabled")&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true){
+                    pendingFiles=false;fileRequest=""
                     files?.close();val handle=viewer;val expected=generation
-                    files=HiLinkaRemoteFiles(activity,handle,{connected&&viewer==handle&&generation==expected&&expires>System.currentTimeMillis()/1000&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true},{status=it}).also{it.open()}
+                    files=HiLinkaRemoteFiles(activity,handle,{connected&&viewer==handle&&generation==expected&&expires>System.currentTimeMillis()/1000&&viewerSettings?.snapshot()?.optBoolean("view_only")!=true},{status=it},{runCatching{revokeFiles()}.onFailure{status="文件授权撤销失败，连接已关闭"}}).also{it.open()}
                 }
+                if(pendingFiles&&next.optString("request_id")==fileRequest&&next.has("ok")&&!next.optBoolean("ok")){revokeFiles()}
+                if(viewerSettings?.snapshot()?.optBoolean("view_only")==true&&next.optBoolean("files_enabled"))revokeFiles()
                 if(next.has("ok")&&!next.optBoolean("ok"))status=next.optString("message").ifBlank{"远端拒绝操作，请刷新状态后重试"}
                 if(pendingUnlock.isNotEmpty()&&next.optString("request_id")==pendingUnlock){pendingUnlock="";unlock()}else maybeAutoUnlock()
             }
@@ -386,7 +398,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
         closeViewerSession(handle,reason)
     }
     private fun closeViewerSession(handle:Long,reason:String){
-        files?.close();files=null;pendingFiles=false;hardware.release();keyboard?.release();keyboard=null;powerConfirmation.close();audioEnabled=false;audioPlayer?.release();audioPlayer=null;localControls.close()
+        files?.close();files=null;pendingFiles=false;fileRequest="";fileDeadline=0;hardware.release();keyboard?.release();keyboard=null;powerConfirmation.close();audioEnabled=false;audioPlayer?.release();audioPlayer=null;localControls.close()
         HiLinkaRemoteDiagnostics.event("connect.closed")
         android.util.Log.i("HiLinkaRemote","出站会话结束：$reason");promptedForLock=false;vault.cancel();pendingUnlock="";clipboard.enable(false);desktop=JSONObject();viewerSettings=null;peerScope="";generation++;cursorKind="arrow";frameGate=HiLinkaRemoteFrameGate();keyframeRequests.clear();connected=false;closed.clear();surfaces.values.forEach{it.release()};surfaces.clear();windows.clear();OpenUUNativeBridge.nativeDisconnect(handle);OpenUUNativeBridge.nativeDestroyRuntime(handle);viewer=0
     }

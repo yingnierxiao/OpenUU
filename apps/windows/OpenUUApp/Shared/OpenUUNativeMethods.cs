@@ -5,7 +5,17 @@ namespace OpenUU.Shared;
 internal static unsafe class OpenUUNativeMethods
 {
     private const string CoreDll = "openuu_core";
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_fs_request_json(IntPtr rt,[MarshalAs(UnmanagedType.LPUTF8Str)]string json);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_fs_upload_file(IntPtr rt,[MarshalAs(UnmanagedType.LPUTF8Str)]string id,[MarshalAs(UnmanagedType.LPUTF8Str)]string local,[MarshalAs(UnmanagedType.LPUTF8Str)]string remote,ulong offset);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_fs_download_file(IntPtr rt,ulong request,[MarshalAs(UnmanagedType.LPUTF8Str)]string id,[MarshalAs(UnmanagedType.LPUTF8Str)]string remote,[MarshalAs(UnmanagedType.LPUTF8Str)]string local,ulong offset);
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_fs_cancel_transfer(IntPtr rt,[MarshalAs(UnmanagedType.LPUTF8Str)]string id);
     // 桌面状态和凭据命令始终走已有认证控制通道。
+    [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int openuu_send_desktop_command(IntPtr runtime, [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int openuu_send_desktop_state(IntPtr runtime, [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
     [DllImport(CoreDll, CallingConvention = CallingConvention.Cdecl)]

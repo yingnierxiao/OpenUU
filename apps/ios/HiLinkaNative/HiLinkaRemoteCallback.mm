@@ -9,6 +9,7 @@ static NSMutableDictionary<NSNumber *, HiLinkaRemoteCallback *> *registry() {
 }
 @interface HiLinkaRemoteCallback ()
 - (void)event:(id)value status:(BOOL)status;
+- (void)audio:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags channels:(uint8_t)channels rate:(uint32_t)rate timestamp:(uint64_t)timestamp;
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags
        window:(uint32_t)window width:(uint16_t)width height:(uint16_t)height;
 @end
@@ -50,6 +51,14 @@ static NSMutableDictionary<NSNumber *, HiLinkaRemoteCallback *> *registry() {
         @synchronized (self) { self->_pendingEvents--; session = self->_active ? self->_session : nil; }
         if (status) [session callbackStatus:value from:self];
         else [session callbackControl:value from:self];
+    });
+}
+- (void)audio:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags channels:(uint8_t)channels rate:(uint32_t)rate timestamp:(uint64_t)timestamp {
+    @synchronized(self){if(!_active||_pendingEvents>=32)return;_pendingEvents++;}
+    dispatch_async(dispatch_get_main_queue(),^{
+        HiLinkaRemoteSession *session;
+        @synchronized(self){self->_pendingEvents--;session=self->_active?self->_session:nil;}
+        [session callbackAudio:packet codec:codec flags:flags channels:channels rate:rate timestamp:timestamp from:self];
     });
 }
 - (void)video:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags
@@ -111,4 +120,8 @@ void HiLinkaRemoteVideo(void *ctx, uint8_t codec, uint8_t flags, uint32_t window
         [callback video:[NSData dataWithBytes:data length:length] codec:codec flags:flags
                  window:window width:width height:height];
     }
+}
+
+void HiLinkaRemoteAudio(void *ctx,uint8_t codec,uint8_t flags,uint8_t channels,uint32_t rate,uint64_t timestamp,const uint8_t *bytes,size_t length){
+    @autoreleasepool {if(!bytes||!length||length>256*1024)return;[lookup(ctx) audio:[NSData dataWithBytes:bytes length:length] codec:codec flags:flags channels:channels rate:rate timestamp:timestamp];}
 }

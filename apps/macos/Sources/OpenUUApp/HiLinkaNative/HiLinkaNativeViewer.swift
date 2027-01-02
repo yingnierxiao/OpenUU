@@ -17,16 +17,18 @@ final class HiLinkaNativeViewer {
     private var closed: Set<UInt32> = []
     private var topology: [UInt32: WindowTopologyItem] = [:]
     private var stopped = false
+    private var leaseExpires: Double = 0
     private(set) var connected = false
     private(set) var status = ""
     private var captureError = ""
+    private lazy var controls = HiLinkaViewerControls(bridge: bridge, audio: audio, name: name, valid: { [weak self] in self?.connected == true && self?.stopped == false && Date().timeIntervalSince1970 < (self?.leaseExpires ?? 0) })
     private(set) var apps: [RemoteAppSummary] = []
 
     init(target: String, name: String, deviceName: String, profile: String) {
         self.target = target
         self.name = name
         bridge = OpenUUBridge(deviceName: deviceName)
-        _ = bridge.configureMesh(profile)
+        _ = configureAuthorization(profile)
         let router = self.router
         let counters = self.counters
         let audio = self.audio
@@ -48,6 +50,7 @@ final class HiLinkaNativeViewer {
                 status = message
                 if message.hasPrefix("connected to host:") {
                     connected = true
+                    controls.sendQuality()
                     bridge.requestAppList()
                     bridge.startRemoteSession(bundleID: MultiWindowCaptureManager.fullDesktopBundleID)
                 } else if message.contains("disconnected") || message.hasPrefix("connect failed:") {
@@ -58,6 +61,7 @@ final class HiLinkaNativeViewer {
         bridge.onControlEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, !stopped else { return }
+                controls.receive(event)
                 if let apps = event.apps { self.apps = apps }
                 if event.type == "window_topology", let items = event.windows {
                     let current = Set(items.map(\.window_id))
@@ -82,6 +86,12 @@ final class HiLinkaNativeViewer {
         }
     }
 
+    func configureAuthorization(_ profile: String) -> Bool {
+        guard let data=profile.data(using:.utf8), let value=try? JSONSerialization.jsonObject(with:data) as? [String:Any], let expiry=value["lease_expires_at"] as? NSNumber else {leaseExpires=0;return false}
+        leaseExpires=expiry.doubleValue
+        return bridge.configureMesh(profile)
+    }
+
     func connect(port: UInt16, code: String) -> Bool {
         bridge.setClientNoTrust(true)
         return bridge.connectClient(hostIP: target, port: port, pin: code)
@@ -89,6 +99,7 @@ final class HiLinkaNativeViewer {
 
     func disconnect() {
         guard !stopped else { return }
+        controls.stop()
         stopped = true
         generation.advance()
         connected = false
@@ -112,7 +123,7 @@ final class HiLinkaNativeViewer {
     }
 
     func closeWindow(_ id: UInt32, localClose: Bool = true) {
-        if localClose { closed.insert(id) }
+        if localClose { closed.insert(id); if id == MultiWindowCaptureManager.fullDesktopWindowID { controls.endDesktop() } }
         let renderer = router.renderer(for: id)
         router.suppress(windowID: id)
         if let surface = surfaces.removeValue(forKey: id) { surface.retire() }
@@ -123,6 +134,11 @@ final class HiLinkaNativeViewer {
 
     func surface(windowID: UInt32, parent: NSView?, command: [String: Any]) throws -> [String: Any] {
         guard connected, !stopped, !closed.contains(windowID), let size = sizes[windowID] else { throw failure("远控窗口已关闭") }
+        if command["action"] as? String == "pointer" {
+            guard !controls.viewOnly, let surface = surfaces[windowID] else { throw failure("画面未就绪或处于仅观看模式") }
+            try surface.pointerAction(command["operation"] as? String ?? "")
+            return [:]
+        }
         switch command["action"] as? String {
         case "attach":
             guard let parent else { throw failure("缺少宿主视图") }
@@ -132,6 +148,7 @@ final class HiLinkaNativeViewer {
                 surface = HiLinkaNativeSurface(bridge: bridge, renderer: router.renderer(for: windowID), windowID: windowID)
                 surfaces[windowID] = surface
                 surface.syncSize(width: size.0, height: size.1)
+                surface.configure(controls.settings)
             }
             try surface.attach(to: parent, rect: command)
         case "resize": try surfaces[windowID]?.update(rect: command)
@@ -140,6 +157,23 @@ final class HiLinkaNativeViewer {
         default: throw failure("不支持的画面操作")
         }
         return surfaces[windowID]?.geometryDiagnostics ?? [:]
+    }
+
+    func viewerAction(_ input: [String: Any]) throws {
+        guard connected, !stopped else { throw failure("远控会话已结束") }
+        switch input["action"] as? String {
+        case "viewer_settings":
+            defer { for surface in surfaces.values { surface.configure(controls.settings) } }
+            do { try controls.apply(input["settings"] as? [String: Any] ?? [:]) }
+            catch { if controls.viewOnly { disconnect() }; throw error }
+        case "desktop_control": try controls.desktopAction(input["operation"] as? String ?? "", enabled: input["enabled"] as? Bool == true)
+        case "local_control": try controls.localAction(input["operation"] as? String ?? "")
+        case "system_operation": try controls.systemAction(input["operation"] as? String ?? "")
+        case "input_text":
+            guard !controls.viewOnly, let id = input["window_id"] as? UInt32, sizes[id] != nil, let text = input["text"] as? String, text.utf8.count <= 4096 else { throw failure("没有有效的输入目标") }
+            bridge.sendTextCommit(windowID: id, text: text)
+        default: throw failure("不支持的主控操作")
+        }
     }
 
     private func syncWindow(_ packet: EncodedVideoPacket) {
@@ -151,7 +185,7 @@ final class HiLinkaNativeViewer {
 
     var snapshot: [String: Any] {
         ["target": target, "session_id": sessionID, "name": name, "connected": connected, "status": status, "error": captureError,
-         "frames_received": counters.snapshot(), "open_windows": sizes.count,
+         "settings": controls.settings, "desktop": controls.publicDesktop, "viewer_capabilities": ["local_controls": true, "local_operations": ["files", "display"]], "frames_received": counters.snapshot(), "open_windows": sizes.count,
          "windows": sizes.sorted(by: { $0.key < $1.key }).map { id, size in ["window_id": id, "title": topology[id]?.title ?? name, "parent_window_id": topology[id]?.parent_window_id ?? 0, "kind": topology[id]?.kind ?? 0, "width": Int(size.0), "height": Int(size.1), "attached": surfaces[id]?.superview != nil,"input":surfaces[id]?.inputDiagnostics ?? [:]] as [String: Any] },
          "apps": apps.map { app in ["bundle_id": app.bundle_id, "name": app.name, "windows": app.windows.map { ["window_id": $0.window_id, "title": $0.title] }] }]
     }

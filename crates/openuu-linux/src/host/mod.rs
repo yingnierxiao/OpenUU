@@ -7,3 +7,5 @@ pub mod wayland_portal;
 pub mod x11_backend;
 
 pub mod host_control;
+
+pub mod desktop_control;

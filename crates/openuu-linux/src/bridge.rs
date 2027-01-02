@@ -161,6 +161,7 @@ pub struct CoreBridge {
     rt: *mut openuu_core::ffi::OpenUURuntime,
     sink: *mut CallbackSink,
     rx: Receiver<BridgeEvent>,
+    hilinka: std::sync::atomic::AtomicBool,
 }
 
 unsafe impl Send for CoreBridge {}
@@ -190,7 +191,7 @@ impl CoreBridge {
             openuu_core::ffi::openuu_set_audio_callback(rt, Some(on_audio_cb), sink as *mut c_void);
         }
 
-        Ok(Arc::new(Self { rt, sink, rx }))
+        Ok(Arc::new(Self { rt, sink, rx, hilinka: std::sync::atomic::AtomicBool::new(false) }))
     }
 
     /// 私网模式必须在任何发现或监听之前启用。
@@ -199,8 +200,11 @@ impl CoreBridge {
         if unsafe { openuu_core::ffi::openuu_mesh_enable(bridge.rt) } != 0 {
             return Err("无法启用私网远控模式".into());
         }
+        bridge.hilinka.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(bridge)
     }
+
+    pub fn hilinka_mode(&self) -> bool { self.hilinka.load(std::sync::atomic::Ordering::Relaxed) }
 
     pub fn mesh_identity(&self) -> Result<serde_json::Value, String> {
         let raw = unsafe { take_ffi_string(openuu_core::ffi::openuu_mesh_identity_json(self.rt)) };
@@ -416,6 +420,16 @@ impl CoreBridge {
                 data.len(),
             )
         }
+    }
+
+    /// 受限桌面状态复用已认证的 OpenUU 控制通道。
+    pub fn send_desktop_state(&self, value: &serde_json::Value) -> Result<(), String> {
+        let text = std::ffi::CString::new(value.to_string()).map_err(|_| "无效桌面状态")?;
+        if unsafe { openuu_core::ffi::openuu_send_desktop_state(self.rt, text.as_ptr()) } == 0 { Ok(()) } else { Err("桌面状态发送失败".into()) }
+    }
+    pub fn set_hilinka_files(&self, enabled: bool, root: &std::path::Path) -> Result<(), String> {
+        let path = std::ffi::CString::new(root.to_str().ok_or("共享目录编码错误")?).map_err(|_|"无效共享目录")?;
+        if unsafe { openuu_core::ffi::openuu_set_remote_tool_policy(self.rt, enabled, false, path.as_ptr()) } == 0 { Ok(()) } else { Err("文件策略设置失败".into()) }
     }
 
     pub fn send_audio_control(&self, enabled: bool, mute_host: bool) -> i32 {

@@ -718,6 +718,13 @@ final class OpenUUBridge: @unchecked Sendable {
         _ = json.withCString { openuu_send_desktop_state(runtime, $0) }
     }
 
+    /// 桌面请求复用已认证的可靠控制通道，不经由宿主界面传递秘密。
+    func sendDesktopCommand(_ command: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: command), data.count <= 70000,
+              let json = String(data: data, encoding: .utf8) else { return false }
+        return json.withCString { openuu_send_desktop_command(runtime, $0) } == 0
+    }
+
     func sendAudioControl(enabled: Bool, muteHost: Bool) {
         _ = openuu_send_audio_control(runtime, enabled, muteHost)
     }

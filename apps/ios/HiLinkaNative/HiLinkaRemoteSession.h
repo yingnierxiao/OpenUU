@@ -13,6 +13,7 @@
 - (void)callbackVideo:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags
               window:(uint32_t)window width:(uint16_t)width height:(uint16_t)height
                 from:(HiLinkaRemoteCallback *)callback;
+- (void)callbackAudio:(NSData *)packet codec:(uint8_t)codec flags:(uint8_t)flags channels:(uint8_t)channels rate:(uint32_t)rate timestamp:(uint64_t)timestamp from:(HiLinkaRemoteCallback *)callback;
 - (void)invalidate;
 - (void)destroy;
 @end

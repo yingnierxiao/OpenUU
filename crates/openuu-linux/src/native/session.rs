@@ -29,6 +29,7 @@ pub struct NativeHostSession {
 impl NativeHostSession {
     pub fn new(directory: &Path, name: &str) -> Result<Self, String> {
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        crate::logging::init(directory);
         Ok(Self {
             bridge: CoreBridge::new_mesh(name, directory)?,
             host: None,
@@ -194,6 +195,15 @@ impl NativeHostSession {
                     .lock()
                     .map_err(|_| "输入状态已损坏")?
                     .apply(&viewer.bridge, id, &request["input"])?;
+            }
+            "logs" => {
+                let path=self.directory.join("logs/openuu.log");
+                let content=std::fs::File::open(path).and_then(|mut file| {
+                    use std::io::{Read, Seek, SeekFrom};
+                    let len=file.metadata()?.len();file.seek(SeekFrom::Start(len.saturating_sub(128*1024)))?;
+                    let mut bytes=Vec::new();file.take(128*1024).read_to_end(&mut bytes)?;Ok(String::from_utf8_lossy(&bytes).into_owned())
+                }).map_err(|_|"远控日志尚未生成或不可读")?;
+                return Ok(json!({"source":"remote","content":content}));
             }
             "status" => {}
             _ => return Err("不支持的原生远控操作".into()),

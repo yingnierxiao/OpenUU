@@ -311,6 +311,8 @@ fn default_scale() -> f32 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlEvent {
+    DesktopCommand { desktop_json: String },
+    DesktopState { desktop_json: String },
     ListAppsReq {
         #[serde(default)]
         include_installed: bool,

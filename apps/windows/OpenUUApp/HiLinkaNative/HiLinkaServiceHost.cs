@@ -23,6 +23,7 @@ internal sealed class HiLinkaServiceHost : IDisposable
     private ushort _port;
     private string _accessCode = "";
     private bool _hostAllowed;
+    private readonly HiLinkaAudioPreferences _audio=new();
     private bool _running;
     private bool _stopped = true;
 
@@ -37,11 +38,11 @@ internal sealed class HiLinkaServiceHost : IDisposable
         _desktop.SetFiles=enabled=> {
             if(!_bridge.SetHiLinkaFiles(enabled,fileRoot))throw new InvalidOperationException("文件策略未生效。");
         };
-        _desktop.SetMuteHost=mute=>_capture.SetAudioPreferences(true,mute);
+        _desktop.SetMuteHost=mute=> { _audio.Mute(mute); ApplyAudioPreferences(); };
         _desktop.SelectDisplay = id => { _capture.SelectDisplay(id); _input.SelectedDisplay = _capture.SelectedDisplay; };
         _capture.UiDispatcher = _ui;
         _capture.OnEncodedFrame = (codec, flags, id, pts, width, height, data) => _bridge.SendVideoFrame(codec, flags, id, pts, width, height, data);
-        _capture.OnEncodedAudio = (codec, flags, channels, rate, pts, data) => _bridge.SendAudioFrame(codec, flags, channels, rate, pts, data);
+        _capture.OnEncodedAudio = (codec, flags, channels, rate, pts, data) => { if(_audio.Subscribed)_bridge.SendAudioFrame(codec, flags, channels, rate, pts, data); };
         _capture.OnTopologyChanged = windows => { _bridge.SendWindowTopology(windows); _power.SetEnabled(windows.Count > 0); };
         _input.OnCursorKindChanged = _bridge.SendCursorUpdate;
         // 会话期间节流上报光标归一化位置,客户端键盘打开时据此平移视口。
@@ -51,7 +52,7 @@ internal sealed class HiLinkaServiceHost : IDisposable
         _bridge.OnStatus = message => _ui.BeginInvoke(() =>
         {
             if (message.StartsWith("client connected:", StringComparison.OrdinalIgnoreCase)) { _capture.ResetDisplaySelection(); _input.SelectedDisplay=null; _desktop.Begin(); _capture.RequestAllKeyframes(); _cursorTimer.Start(); }
-            else if (message.Contains("disconnected", StringComparison.OrdinalIgnoreCase)) { _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); _cursorTimer.Stop(); }
+            else if (message.Contains("disconnected", StringComparison.OrdinalIgnoreCase)) { _capture.StopAll(); _desktop.Finish(); _audio.Reset(); _power.SetEnabled(false); _cursorTimer.Stop(); }
         });
         _bridge.OnControlEvent = message => _ui.BeginInvoke(() => Receive(message));
         _timer.Tick += (_, _) => { if (_lease <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) Stop(); else _desktop.Tick(); };
@@ -113,13 +114,18 @@ internal sealed class HiLinkaServiceHost : IDisposable
             case "request_keyframe": _capture.RequestKeyframe(message.WindowId ?? 0); break;
             case "stream_quality": _capture.ClientQuality = new ClientStreamQualityConfig(message.QualityMode ?? 0, (int)(message.MaxLongEdge ?? 0), (int)(message.MaxFps ?? 0), (int)(message.MaxBitrateKbps ?? 0), message.PreferHevc ?? false, message.HevcUnsupported ?? false); break;
             case "congestion_hint": _capture.HandleCongestion(message.WindowId ?? 0); break;
-            case "audio_control": _capture.SetAudioPreferences(message.AudioEnabled ?? true, message.MuteHost ?? false); break;
+            case "audio_control":
+                // 播放订阅与主机静音是独立意图，旧客户端的默认 mute_host=false 不撤销桌面静音。
+                _audio.Subscribe(message.AudioEnabled ?? true); ApplyAudioPreferences(); break;
             case "mouse": case "scroll": case "key": case "text_commit": case "resize_window": _input.HandleControlEvent(message); break;
         }
     }
 
+    /// <summary>将独立意图合并后交给已有音频采集器。</summary>
+    private void ApplyAudioPreferences() => _capture.SetAudioPreferences(_audio.CaptureEnabled, _audio.Muted);
+
     /// <summary>停止采集和凭据交付；断开后释放显示器电源断言。</summary>
-    private void Stop() { if (_stopped) return; _stopped = true; _running = false; _port = 0; _accessCode = ""; _cursorTimer.Stop(); _bridge.StopHost(); _capture.StopAll(); _desktop.Finish(); _power.SetEnabled(false); }
+    private void Stop() { if (_stopped) return; _stopped = true; _running = false; _port = 0; _accessCode = ""; _cursorTimer.Stop(); _bridge.StopHost(); _capture.StopAll(); _desktop.Finish(); _audio.Reset(); _power.SetEnabled(false); }
 
     /// <summary>采样物理光标并按虚拟屏幕归一化;位置变化超过千分之二才上报,避免占满控制通道。</summary>
     private void ReportCursorPosition()

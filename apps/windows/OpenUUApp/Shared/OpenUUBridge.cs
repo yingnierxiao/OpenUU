@@ -27,6 +27,7 @@ public sealed unsafe class OpenUUBridge : IDisposable
     private GCHandle _selfHandle;
     private bool _disposed;
 
+    internal Action<string>? OnHiLinkaFilesControl { get; set; }
     public Action<ControlEventMessage>? OnControlEvent { get; set; }
     public Action<EncodedVideoPacket>? OnVideoFrame { get; set; }
     public Action<EncodedAudioPacket>? OnAudioFrame { get; set; }
@@ -83,6 +84,14 @@ public sealed unsafe class OpenUUBridge : IDisposable
         if (!_disposed && _runtime != IntPtr.Zero && OpenUUNativeMethods.openuu_send_desktop_state(_runtime, json) != 0)
             OpenUULogger.Shared.Warn("HOST", "Authenticated desktop state could not be sent; the session may have ended.");
     }
+
+    /// <summary>只经由当前已认证会话发送原生生成的桌面命令。</summary>
+    internal bool SendDesktopCommand(string json) => !_disposed && _runtime!=IntPtr.Zero && System.Text.Encoding.UTF8.GetByteCount(json)<=70000 && OpenUUNativeMethods.openuu_send_desktop_command(_runtime,json)==0;
+
+    internal bool HiLinkaFsRequest(string json) => !_disposed && OpenUUNativeMethods.openuu_fs_request_json(_runtime,json)==0;
+    internal bool HiLinkaFsUpload(string id,string local,string remote) => !_disposed && OpenUUNativeMethods.openuu_fs_upload_file(_runtime,id,local,remote,0)==0;
+    internal bool HiLinkaFsDownload(ulong request,string id,string remote,string local) => !_disposed && OpenUUNativeMethods.openuu_fs_download_file(_runtime,request,id,remote,local,0)==0;
+    internal void HiLinkaFsCancel(string id) { if(!_disposed)OpenUUNativeMethods.openuu_fs_cancel_transfer(_runtime,id); }
 
     public bool ConfigureMesh(string json) => !_disposed && _runtime != IntPtr.Zero && OpenUUNativeMethods.openuu_mesh_configure(_runtime, json) == 0;
 
@@ -754,8 +763,10 @@ public sealed unsafe class OpenUUBridge : IDisposable
             string? json = Marshal.PtrToStringUTF8(eventJsonUtf8);
             if (string.IsNullOrEmpty(json)) return;
             var msg = JsonSerializer.Deserialize<ControlEventMessage>(json);
-            if (msg != null)
+            if (msg != null) {
+                if(msg.Type is "fs_response" or "fs_transfer_progress")bridge.OnHiLinkaFilesControl?.Invoke(json);
                 bridge.OnControlEvent?.Invoke(msg);
+            }
         }
         catch
         {

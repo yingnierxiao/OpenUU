@@ -289,6 +289,14 @@ public partial class ProxyWindow : Window
         Drop += OnWindowDrop;
     }
 
+    private bool _hilinkaCursorVisible=true;
+    internal void HiLinkaConfigureInput(bool viewOnly,bool cursor) {
+        _hilinkaCursorVisible=cursor;
+        ReleaseAllTrackedKeys();
+        InteractiveSurface.IsEnabled=!viewOnly;
+        InteractiveSurface.Cursor=cursor?_remoteCursor:System.Windows.Input.Cursors.None;
+    }
+
     internal object HiLinkaSurface(nint parent, System.Text.Json.JsonElement request) {
         if (!IsHiLinkaEmbedded) throw new InvalidOperationException("当前窗口不属于内嵌远控。");
         string action = request.GetProperty("action").GetString() ?? "";
@@ -300,6 +308,17 @@ public partial class ProxyWindow : Window
             var geometry = _embeddedSurface.Update(parent, request, RemoteLogicalSize);
             _hwnd = _embeddedSurface.Handle;
             return geometry;
+        }
+        if(action=="pointer") {
+            if(!InteractiveSurface.IsEnabled)throw new InvalidOperationException("仅观看模式不能输入。");
+            string operation=request.GetProperty("operation").GetString()??"";
+            var point=System.Windows.Input.Mouse.GetPosition(InteractiveSurface);
+            float x=(float)(Math.Clamp(point.X/Math.Max(1,InteractiveSurface.ActualWidth),0,1)*RemoteLogicalSize.Width);
+            float y=(float)(Math.Clamp(point.Y/Math.Max(1,InteractiveSurface.ActualHeight),0,1)*RemoteLogicalSize.Height);
+            if(operation is "left_click" or "right_click") { uint button=operation=="right_click"?1u:0u;_bridge.SendMouse(_currentWindowId,x,y,1,button,1,0);_bridge.SendMouse(_currentWindowId,x,y,2,button,1,0); }
+            else if(operation is "scroll_up" or "scroll_down")_bridge.SendScroll(_currentWindowId,x,y,0,operation=="scroll_up"?120:-120,true,0);
+            else throw new InvalidOperationException("未知鼠标操作。");
+            return new{};
         }
         ReleaseAllTrackedKeys();
         if (action == "detach") { _embeddedSurface?.Detach(); _hwnd = IntPtr.Zero; }
@@ -947,7 +966,7 @@ public partial class ProxyWindow : Window
             "crosshair" => System.Windows.Input.Cursors.Cross,
             _ => System.Windows.Input.Cursors.Arrow
         };
-        InteractiveSurface.Cursor = _remoteCursor;
+        InteractiveSurface.Cursor = _hilinkaCursorVisible?_remoteCursor:System.Windows.Input.Cursors.None;
     }
 
     public void SetLinkBadge(string? badge)

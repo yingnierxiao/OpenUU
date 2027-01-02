@@ -72,6 +72,14 @@ final class HiLinkaNativeSurface: NSView {
          "key_events":input.receivedKeyboardEvents,"text_commits":input.committedTextEvents]
     }
 
+    func configure(_ settings: [String: Any]) {
+        input.remoteInputEnabled = settings["view_only"] as? Bool != true
+        input.remoteCursorVisible = settings["cursor"] as? Bool != false
+        input.applyRemoteCursor(kind: "arrow")
+    }
+
+    func pointerAction(_ operation: String) throws { try input.embeddedPointerAction(operation) }
+
     func syncSize(width: UInt16, height: UInt16) {
         remoteSize = CGSize(width: max(1, Int(width) / 2), height: max(1, Int(height) / 2))
         input.remoteLogicalSize = remoteSize

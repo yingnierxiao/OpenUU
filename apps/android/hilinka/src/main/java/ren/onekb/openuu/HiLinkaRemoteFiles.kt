@@ -13,7 +13,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /** SAF 负责本机文件授权；传输流复用 SDK，手机暂存文件有上限并在断开时取消清理。 */
-class HiLinkaRemoteFiles(private val activity:Activity,private val handle:Long,private val valid:()->Boolean,private val status:(String)->Unit) {
+class HiLinkaRemoteFiles(private val activity:Activity,private val handle:Long,private val valid:()->Boolean,private val status:(String)->Unit,private val onClosed:()->Unit={}) {
     companion object { const val UPLOAD_REQUEST=4302;const val DOWNLOAD_REQUEST=4303;private const val MAX_FILE=512L*1024*1024 }
     private val main=Handler(Looper.getMainLooper())
     private val io=Executors.newSingleThreadExecutor()
@@ -91,7 +91,7 @@ class HiLinkaRemoteFiles(private val activity:Activity,private val handle:Long,p
                 activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),UPLOAD_REQUEST)
             }
             .setNeutralButton(if(current!=root&&parent.isNotEmpty())"上一级" else  "刷新"){_,_->if(live())send("list_dir",if(current!=root&&parent.isNotEmpty())parent else current)}
-            .setNegativeButton("关闭",null).create().also{it.show()}
+            .setNegativeButton("关闭"){_,_->close();onClosed()}.setOnCancelListener{close();onClosed()}.create().also{it.show()}
     }
     fun result(code:Int,result:Int,data:Intent?):Boolean{
         if(code!=UPLOAD_REQUEST&&code!=DOWNLOAD_REQUEST)return false

@@ -111,7 +111,7 @@ final class HiLinkaNativeDesktopSession {
             let bindingData = try JSONSerialization.data(withJSONObject: scope, options: [.sortedKeys])
             if authorizationBinding != bindingData { controlGeneration.advance(); authorizationBinding = bindingData }
             let valid = bridge.configureMesh(json)
-            for viewer in viewers.values { _ = viewer.bridge.configureMesh(json) }
+            for viewer in viewers.values { if !viewer.configureAuthorization(json) {viewer.disconnect()} }
             guard valid, let expires = (value as? [String: Any])?["lease_expires_at"] as? NSNumber,
                   expires.doubleValue > Date().timeIntervalSince1970 else {
                 expireAuthorization()
@@ -150,10 +150,9 @@ final class HiLinkaNativeDesktopSession {
                   bundle == MultiWindowCaptureManager.fullDesktopBundleID || viewer.apps.contains(where: { $0.bundle_id == bundle }) else { throw failure("无效的远端应用") }
             try viewer.startApp(bundleID: bundle, windowID: input["window_id"] as? UInt32 ?? 0)
         case "disconnect": disconnect()
-        case "input_text":
-            guard let target = input["target"] as? String, let viewer = viewers[target], viewer.connected,
-                  let id = input["window_id"] as? UInt32, let text = input["text"] as? String, text.utf8.count <= 4096 else { throw failure("没有有效的远控输入目标") }
-            viewer.bridge.sendTextCommit(windowID: id, text: text)
+        case "input_text", "viewer_settings", "desktop_control", "local_control", "system_operation":
+            guard let viewer = selectedViewer(input) else { throw failure("远控会话已失效") }
+            try viewer.viewerAction(input)
         case "logs":
             let lines=OpenUULogger.shared.recentEntries(limit:600).filter { ["CAPTURE","REMOTE","UNLOCK"].contains($0.category) }.map(\.formatted)
             return ["content":lines.joined(separator:"\n"),"source":"remote"]

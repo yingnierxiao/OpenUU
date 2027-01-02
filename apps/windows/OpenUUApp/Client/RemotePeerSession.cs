@@ -21,6 +21,10 @@ public enum RemoteSessionPhase
 /// </summary>
 public sealed class RemotePeerSession : ObservableBase, IDisposable
 {
+    private OpenUU.HiLinkaNative.HiLinkaViewerControls? _hilinkaControls;
+    internal OpenUU.HiLinkaNative.HiLinkaViewerControls HiLinkaControls => _hilinkaControls ??= new(this);
+    internal Func<bool> HiLinkaAuthorizationValid {get;set;} = ()=>true;
+    internal void HiLinkaConfigureInput(bool viewOnly,bool cursor) { foreach(var window in _proxyWindows.Values)window.HiLinkaConfigureInput(viewOnly,cursor); }
     private long _hilinkaFrames;
     /// <summary>远端采集失败独立于传输连接状态，恢复后由宿主显式清空。</summary>
     private readonly OpenUU.HiLinkaNative.HiLinkaCaptureState _captureState = new();
@@ -513,6 +517,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     ErrorMessage = "";
                     _hevcWarnLoggedThisSession = false;
                     Phase = RemoteSessionPhase.Connected;
+                    if(HiLinkaRemoteContext.Enabled) { using var initial=System.Text.Json.JsonDocument.Parse("{\"action\":\"viewer_settings\",\"settings\":{}}");HiLinkaControls.Action(initial.RootElement); }
                     AudioPlayer.SetMuted(_isAudioMuted);
                     Bridge.SendAudioControl(enabled: !_isAudioMuted, muteHost: _muteHostSpeakers);
                     // Send HEVC capability & initial quality preference before RequestAppList / StartSession.
@@ -536,6 +541,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                     string rawReason = msg["connect failed:".Length..].Trim();
                     bool isAuthReauthNeeded = _lastConnectUsedEmptyPassword && rawReason.Contains("设备代码不存在或访问密码错误", StringComparison.Ordinal);
                     string reason = isAuthReauthNeeded ? L10n.T("sess.reauth_pin_needed") : L10n.TranslateCoreMessage(rawReason);
+                    _hilinkaControls?.Dispose();_hilinkaControls=null;
                     CleanupSessionWindows();
                     ConnectingStartedAtUtc = null;
                     ErrorMessage = reason;
@@ -546,6 +552,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                 }
                 else if (msg.Contains("disconnected", StringComparison.OrdinalIgnoreCase))
                 {
+                    _hilinkaControls?.Dispose();_hilinkaControls=null;
                     CleanupSessionWindows();
                     ConnectingStartedAtUtc = null;
                     _lastLinkTier = null;
@@ -567,6 +574,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
                 switch (evt.Type)
                 {
                     case "desktop_state":
+                        if(HiLinkaRemoteContext.Enabled)HiLinkaControls.Receive(evt.DesktopJson);
                         // 已认证控制通道只读取采集状态，不把桌面成功提示当成错误。
                         if (_captureState.Receive(evt.DesktopJson)) OnStateMutated?.Invoke();
                         break;
@@ -830,6 +838,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         bool? persistPassword = null)
     {
         _captureState.Clear();
+        _hilinkaControls?.Dispose();_hilinkaControls=null;
         HiLinkaSessionId = Guid.NewGuid().ToString("N");
         string trimmedPassword = (password ?? "").Trim();
         IsEphemeral = ephemeral ?? noTrust;
@@ -849,6 +858,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void Disconnect()
     {
+        _hilinkaControls?.Dispose();_hilinkaControls=null;
         _captureState.Clear();
         Bridge.Disconnect();
         CleanupSessionWindows();
@@ -1052,6 +1062,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
         if (renderer.IsHevcFallbackActive)
             pw.ShowHevcUnsupportedNotice();
 
+        if(HiLinkaRemoteContext.Enabled)pw.HiLinkaConfigureInput(HiLinkaControls.ViewOnly,HiLinkaControls.CursorVisible);
         pw.SetDebugHudVisible(_showDebugHud);
         pw.SetLinkBadge(LinkBadge);
         pw.SetAudioMuted(_isAudioMuted);
@@ -1184,6 +1195,7 @@ public sealed class RemotePeerSession : ObservableBase, IDisposable
 
     public void Dispose()
     {
+        _hilinkaControls?.Dispose();_hilinkaControls=null;
         CleanupSessionWindows();
         AudioPlayer.Dispose();
         VideoRouter.Dispose();

@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{self, ConnectionExt as _, Redirect};
 use x11rb::protocol::xfixes::ConnectionExt as _;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
     ImageFormat, InputFocus, MapState, Window, CLIENT_MESSAGE_EVENT,
@@ -66,6 +67,7 @@ struct X11Inner {
     redirected_windows: HashSet<Window>,
     composite_available: bool,
     scratch_keycode: u8,
+    selected_monitor: Option<(u32,i16,i16,u16,u16)>,
 }
 
 pub struct X11HostBackend {
@@ -99,6 +101,7 @@ impl X11HostBackend {
                 redirected_windows: HashSet::new(),
                 composite_available,
                 scratch_keycode,
+                selected_monitor: None,
             }),
         })
     }
@@ -111,7 +114,37 @@ impl X11HostBackend {
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;
-        Ok((geom.width.max(1) as u32, geom.height.max(1) as u32))
+        Ok(g.selected_monitor.map(|(_,_,_,w,h)|(w as u32,h as u32)).unwrap_or((geom.width.max(1) as u32, geom.height.max(1) as u32)))
+    }
+
+    /// XRandR 显示器列表只在控制面查询；选择后采集与输入共享同一原点和尺寸。
+    pub fn displays(&self) -> Result<Vec<serde_json::Value>,String> {
+        let g=self.inner.lock().map_err(|_|"显示器状态已损坏")?;
+        let geometry=g.conn.get_geometry(g.root).map_err(|e|e.to_string())?.reply().map_err(|e|e.to_string())?;
+        let mut values=vec![serde_json::json!({"id":"all","name":"全部显示器","width":geometry.width,"height":geometry.height})];
+        if let Ok(reply)=g.conn.randr_get_monitors(g.root,true).map_err(|e|e.to_string())?.reply(){
+            for monitor in reply.monitors {
+                if monitor.width<16||monitor.height<16 {continue;}
+                let name=g.conn.get_atom_name(monitor.name).ok().and_then(|reply|reply.reply().ok()).map(|reply|String::from_utf8_lossy(&reply.name).into_owned()).unwrap_or_else(||"显示器".into());
+                values.push(serde_json::json!({"id":monitor.name.to_string(),"name":name,"width":monitor.width,"height":monitor.height}));
+            }
+        }
+        Ok(values)
+    }
+    pub fn selected_display(&self)->String {self.inner.lock().ok().and_then(|g|g.selected_monitor.map(|m|m.0.to_string())).unwrap_or_else(||"all".into())}
+    pub fn select_display(&self,id:&str)->Result<(),String>{
+        let mut g=self.inner.lock().map_err(|_|"显示器状态已损坏")?;
+        if id=="all"{g.selected_monitor=None;return Ok(())}
+        let atom=id.parse::<u32>().map_err(|_|"无效显示器")?;
+        let monitors=g.conn.randr_get_monitors(g.root,true).map_err(|e|e.to_string())?.reply().map_err(|e|e.to_string())?;
+        let monitor=monitors.monitors.into_iter().find(|m|m.name==atom&&m.width>=16&&m.height>=16).ok_or("显示器已移除")?;
+        g.selected_monitor=Some((monitor.name,monitor.x,monitor.y,monitor.width,monitor.height));Ok(())
+    }
+    pub fn desktop_point_to_root(&self,x:f32,y:f32)->Option<(i16,i16)>{
+        if !x.is_finite()||!y.is_finite(){return None;}
+        let g=self.inner.lock().ok()?;
+        let (ox,oy)=g.selected_monitor.map(|(_,x,y,_,_)|(x,y)).unwrap_or((0,0));
+        Some(((x.round()+ox as f32).clamp(i16::MIN as f32,i16::MAX as f32) as i16,(y.round()+oy as f32).clamp(i16::MIN as f32,i16::MAX as f32) as i16))
     }
 
     /// Captures the full X11 root desktop as BGRx pixels.
@@ -123,14 +156,15 @@ impl X11HostBackend {
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;
-        let w = (geom.width as u32) & !1;
-        let h = (geom.height as u32) & !1;
+        let (_,x,y,width,height)=g.selected_monitor.unwrap_or((0,0,0,geom.width,geom.height));
+        let w = (width as u32) & !1;
+        let h = (height as u32) & !1;
         if w < 16 || h < 16 {
             return Err("root window too small".to_string());
         }
         let img = g
             .conn
-            .get_image(ImageFormat::Z_PIXMAP, g.root, 0, 0, w as u16, h as u16, !0)
+            .get_image(ImageFormat::Z_PIXMAP, g.root, x, y, w as u16, h as u16, !0)
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| e.to_string())?;

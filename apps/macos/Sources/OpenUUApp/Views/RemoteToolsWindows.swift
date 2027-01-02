@@ -195,6 +195,8 @@ final class RemoteToolsStore: ObservableObject {
     private var pendingOps: [UInt64: String] = [:]
     private var downloadDestByID: [String: String] = [:]
 
+    var onFileManagerClosed: (() -> Void)?
+    private var fileCloseObserver: NSObjectProtocol?
     private var fileWindow: NSWindow?
     private var termWindow: NSWindow?
 
@@ -299,6 +301,10 @@ final class RemoteToolsStore: ObservableObject {
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.fileWindow = win
+        if let observer = fileCloseObserver { NotificationCenter.default.removeObserver(observer) }
+        fileCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fileWindow = nil; self?.onFileManagerClosed?() }
+        }
         if isSessionConnected {
             if roots.isEmpty { requestRoots() }
             if !initialPath.isEmpty { navigate(to: initialPath) }

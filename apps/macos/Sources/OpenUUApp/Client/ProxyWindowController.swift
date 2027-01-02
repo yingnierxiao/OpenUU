@@ -1182,6 +1182,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
 
 @MainActor
 final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSDraggingSource {
+    var remoteInputEnabled = true {
+        didSet { if !remoteInputEnabled { releaseAllTrackedInput() } }
+    }
+    var remoteCursorVisible = true
     private let bridge: any ProxyInputSink
     var receivedKeyboardEvents = 0
     var committedTextEvents = 0
@@ -1545,6 +1549,22 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         trackingArea = area
     }
 
+    /// 工具条的鼠标命令映射到当前原生视频矩形，不接受外部任意坐标。
+    func embeddedPointerAction(_ operation: String) throws {
+        guard remoteInputEnabled, remoteWindowID != 0 else { throw NSError(domain: "HiLinkaInput", code: 1) }
+        let point = convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        let x = Float(min(1, max(0, point.x / max(1, bounds.width)))) * Float(remoteLogicalSize.width)
+        let y = Float(min(1, max(0, (isFlipped ? point.y : bounds.height - point.y) / max(1, bounds.height)))) * Float(remoteLogicalSize.height)
+        switch operation {
+        case "left_click", "right_click":
+            let button: UInt32 = operation == "right_click" ? 1 : 0
+            bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 1, button: button, clickCount: 1, modifiers: 0)
+            bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: button, clickCount: 1, modifiers: 0)
+        case "scroll_up", "scroll_down": bridge.sendScroll(windowID: remoteWindowID, x: x, y: y, deltaX: 0, deltaY: operation == "scroll_up" ? 120 : -120, isContinuous: true, modifiers: 0)
+        default: throw NSError(domain: "HiLinkaInput", code: 2)
+        }
+    }
+
     func applyRemoteCursor(kind: String) {
         let cursor: NSCursor
         switch kind {
@@ -1561,7 +1581,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         case "crosshair": cursor = .crosshair
         default: cursor = .arrow
         }
-        currentRemoteCursor = cursor
+        currentRemoteCursor = remoteCursorVisible ? cursor : NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
         if isMouseInside {
             cursor.set()
         }
@@ -1658,6 +1678,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     // MARK: - NSDraggingDestination (Drag-and-Drop Files/Images into Remote Window)
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard remoteInputEnabled else { return [] }
         guard !isFloatingPopover, remoteWindowID != 0 else { return [] }
         // Never allow a drag-out initiated from this same proxy window to loop back into itself!
         if (sender.draggingSource as? ProxyInteractiveView) === self {
@@ -1679,6 +1700,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard remoteInputEnabled else { return false }
         dropOverlay.isHidden = true
         guard !isFloatingPopover, remoteWindowID != 0 else { return false }
         if (sender.draggingSource as? ProxyInteractiveView) === self {
@@ -1742,6 +1764,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         let local = convert(event.locationInWindow, from: nil)
         let nearTop = !isFloatingPopover && !isHoverBarSuppressed && (bounds.height - local.y) <= 34
         setHoverBarVisible(nearTop)
@@ -1754,6 +1777,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1770,6 +1794,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         isLocalLeftMouseDown = false
         lastDragEvent = nil
         if didStartLocalDragOut {
@@ -1790,6 +1815,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         lastDragEvent = event
         if didStartLocalDragOut {
             return
@@ -1884,6 +1910,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1893,12 +1920,14 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         activeMouseButtons.removeValue(forKey: 1)
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 1, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         updateDebugHUDDodge(for: convert(event.locationInWindow, from: nil))
         let (x, y) = remotePoint(from: event)
         if activeMouseButtons[1] != nil { activeMouseButtons[1] = (x, y) }
@@ -1906,6 +1935,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1915,12 +1945,14 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func otherMouseUp(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         activeMouseButtons.removeValue(forKey: 2)
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 2, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func otherMouseDragged(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         updateDebugHUDDodge(for: convert(event.locationInWindow, from: nil))
         let (x, y) = remotePoint(from: event)
         if activeMouseButtons[2] != nil { activeMouseButtons[2] = (x, y) }
@@ -1928,6 +1960,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendScroll(
             windowID: remoteWindowID,
@@ -1941,6 +1974,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard remoteInputEnabled else { return false }
         // Intercept `⌘W` / `⇧⌘W` BEFORE AppKit's Menu Bar `File -> Close` calls `NSWindow.performClose(_:)`,
         // which would otherwise close ONLY the local proxy window (`stop_session` -> Host `suppressedWindows`)
         // while leaving singleton remote child windows (like WeChat Image Viewer / Built-in Browser) open & suppressed!
@@ -2001,6 +2035,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     ]
 
     override func keyDown(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         receivedKeyboardEvents += 1
         let mods = event.modifierFlags
         // Shortcuts (Cmd/Ctrl) and control keys bypass IME and go straight as KeyEvents.
@@ -2041,6 +2076,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func keyUp(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         // Always replay the exact `(windowID, wireKeyCode, modifiers)` sent on `keyDown`, even if the user
         // released `⌘` / `⌃` a few milliseconds BEFORE releasing the letter key (e.g. `⌘A` -> lift `⌘` -> lift `A`).
         if releaseTrackedKey(rawKeyCode: event.keyCode) {
@@ -2061,6 +2097,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func flagsChanged(with event: NSEvent) {
+        guard remoteInputEnabled else { return }
         if !event.modifierFlags.contains(.command) && !activeSentKeys.isEmpty {
             let cmdKeys = activeSentKeys.compactMap { $0.value.hadCommand ? $0.key : nil }
             for rawKeyCode in cmdKeys {
@@ -2071,6 +2108,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func doCommand(by selector: Selector) {
+        guard remoteInputEnabled else { return }
         // Fallback safety net if AppKit's key-binding / IME system dispatches a newline command instead of insertText,
         // and suppress default NSResponder unhandled-command beep.
         guard !hasMarkedText(), remoteWindowID != 0 else { return }
@@ -2086,6 +2124,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     // MARK: - NSTextInputClient (Native Local Chinese IME Support)
 
     func insertText(_ string: Any, replacementRange: NSRange) {
+        guard remoteInputEnabled else { return }
         committedTextEvents += 1
         markedTextStorage = NSAttributedString()
         let text: String
