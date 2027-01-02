@@ -212,7 +212,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
                 if(operation=="task_manager") {
                     check(desktop.has("locked")&&!desktop.optBoolean("locked")){"请先解锁远端电脑"}
                     if(peerPlatform=="windows"){
-                        val id=request.getInt("window_id")
+                        val id=request.optInt("window_id",DESKTOP)
                         check(surfaces.containsKey(id)){"请先打开远端桌面"}
                         OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,53,true,false,3)
                         OpenUUNativeBridge.nativeSendKeyEvent(viewer,id,53,false,false,3)
@@ -275,7 +275,7 @@ class HiLinkaRemoteSession(private val activity:Activity,directory:String,name:S
             "unlock"->{if(desktop.optString("unlock_state")=="submitted"){status="正在等待远端系统确认";return};promptedForLock=true;vault.cancel();pendingUnlock=UUID.randomUUID().toString();sendDesktop(JSONObject().put("action","status").put("request_id",pendingUnlock))}
             "forget_credential"->{vault.forget(peerScope+"|"+desktop.optString("user"));status="已删除本机保存的密码"}
             "clipboard_push"->clipboard.push()
-            "status","lock","lock_on_exit","clipboard","clipboard_pull","mute","privacy"->sendDesktop(JSONObject().put("action",operation).put("enabled",enabled).put("request_id",UUID.randomUUID().toString()))
+            "status","lock","lock_on_exit","clipboard","clipboard_pull","mute","privacy","restore_sound"->sendDesktop(JSONObject().put("action",operation).put("enabled",enabled).put("request_id",UUID.randomUUID().toString()))
             else->error("不支持的桌面操作")
         }
     }
